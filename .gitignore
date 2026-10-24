@@ -41,3 +41,6 @@ Thumbs.db
 
 # Temp
 temp/
+
+# AI 工作记忆
+.cqmemory/
