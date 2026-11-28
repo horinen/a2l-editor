@@ -29,8 +29,9 @@ npm run build                      # 前端生产构建
 ### 提交前验证
 
 ```bash
-cargo build && cargo test          # Rust 编译 + 测试
-cd src-ui && npm run check         # Svelte 类型检查（svelte-check）
+cargo build && cargo test                                  # Rust 核心库 + CLI 的编译和测试
+cargo build -p a2l-editor-tauri --no-default-features      # 桌面程序入口能编译（根目录的 cargo build 不会编它）
+cd src-ui && npm run check                                 # Svelte 类型检查（svelte-check）
 ```
 
 ### Linux 系统依赖
@@ -91,7 +92,7 @@ Tauri 命令定义在 `src-tauri/src/commands.rs`，前端调用在 `src-ui/src/
 - **工作区结构**：根 `package.json` 使用 npm workspaces，`src-ui` 是子包。根目录脚本会代理到 workspace，如 `npm run build` → `npm run build --workspace=src-ui`
 - **测试** 全部是 Rust 单元测试（`#[cfg(test)]` 模块），前端无测试框架
 - **CLI binary name** 是 `a2l-cli`，不是 `a2l_editor`。运行方式：`cargo run --bin a2l-cli`
-- **`src/main_tauri.rs`** 是残留文件，实际入口在 `src-tauri/src/main.rs`
+- **`src-tauri/src/main.rs`** 是 Tauri 应用入口的实体文件，不要改成符号链接：Windows 上 `core.symlinks=false` 时检出后会变成只含路径的纯文本，编译报 `expected item`
 - `src-ui/vite.test.config.ts` 用于 tauri-driver 测试时 mock Tauri API，非日常开发使用
 
 ## Tauri 命令参考
