@@ -4,7 +4,7 @@ use a2l_editor::{
     SaveResult, StaleProbe, TabIntpPair, TabVerbPair, VariableChanges, VariableEdit,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use tauri::State;
@@ -21,6 +21,25 @@ fn read_a2l_file(path: &Path) -> Result<String, String> {
             Ok(String::from_utf8_lossy(err.as_bytes()).into_owned())
         }
     }
+}
+
+/// 重新读取 A2L 并刷新状态里的变量和转换规则，返回变量数。
+/// 两份缓存总是一起更新，保证界面读到的变量和规则一致
+fn reload_a2l_state(a2l_path: &Path, state: &mut AppState) -> Result<usize, String> {
+    let parsed = A2lParser::parse_a2l(&read_a2l_file(a2l_path)?);
+
+    // 每条规则被多少变量引用
+    let mut ref_counts: HashMap<String, usize> = HashMap::new();
+    for name in parsed.variables.iter().filter_map(|v| v.compu_method.as_deref()) {
+        *ref_counts.entry(name.to_string()).or_insert(0) += 1;
+    }
+
+    state.a2l_names = parsed.variables.iter().map(|v| v.name.clone()).collect();
+    state.compu_methods = parsed.compu_methods;
+    state.compu_ref_counts = ref_counts;
+    state.tab_ref_pairs = parsed.tab_ref_pairs;
+    state.a2l_variables = parsed.variables;
+    Ok(state.a2l_variables.len())
 }
 
 fn parse_query_anchors(query: &str) -> (&str, bool, bool) {
@@ -96,6 +115,12 @@ pub struct AppState {
     pub a2l_path: Option<PathBuf>,
     pub a2l_names: HashSet<String>,
     pub a2l_variables: Vec<A2lVariable>,
+    /// 当前 A2L 里受支持的转换规则；加载和每次保存后随变量一起刷新
+    pub compu_methods: Vec<CompuMethod>,
+    /// 每条规则被多少变量引用
+    pub compu_ref_counts: HashMap<String, usize>,
+    /// 引用式文字表/插值表的真实项数：规则名 → 项数
+    pub tab_ref_pairs: HashMap<String, usize>,
     pub endianness: String,
 }
 
@@ -359,24 +384,17 @@ pub fn generate_package(
 #[tauri::command]
 pub fn load_a2l(path: String, state: State<Mutex<AppState>>) -> Result<A2lLoadResult, String> {
     let a2l_path = PathBuf::from(&path);
-    let content = read_a2l_file(&a2l_path)?;
-
-    let variables = A2lParser::parse_all_variables(&content);
-    let existing_names: Vec<String> = variables.iter().map(|v| v.name.clone()).collect();
-    let name_set: HashSet<String> = existing_names.iter().cloned().collect();
-
-    let result = A2lLoadResult {
-        path: path.clone(),
-        variable_count: variables.len(),
-        existing_names,
-    };
 
     let mut state = state.lock().map_err(|e| e.to_string())?;
-    state.a2l_path = Some(a2l_path);
-    state.a2l_names = name_set;
-    state.a2l_variables = variables;
+    state.a2l_path = Some(a2l_path.clone());
+    let variable_count = reload_a2l_state(&a2l_path, &mut state)?;
+    let existing_names: Vec<String> = state.a2l_variables.iter().map(|v| v.name.clone()).collect();
 
-    Ok(result)
+    Ok(A2lLoadResult {
+        path: path.clone(),
+        variable_count,
+        existing_names,
+    })
 }
 
 #[tauri::command]
@@ -542,10 +560,7 @@ pub fn export_entries(
         .map_err(|e| format!("导出失败: {}", e))?;
 
     // 重新加载 A2L
-    let content = read_a2l_file(&a2l_path)?;
-    let variables = A2lParser::parse_all_variables(&content);
-    state.a2l_variables = variables;
-    state.a2l_names = state.a2l_variables.iter().map(|v| v.name.clone()).collect();
+    reload_a2l_state(&a2l_path, &mut state)?;
 
     Ok(ExportResult {
         added: result.added,
@@ -576,10 +591,8 @@ pub fn delete_variables(
     let deleted_count = names.len();
 
     // 重新加载 A2L
-    let content = read_a2l_file(a2l_path)?;
-    let variables = A2lParser::parse_all_variables(&content);
-    state.a2l_variables = variables;
-    state.a2l_names = state.a2l_variables.iter().map(|v| v.name.clone()).collect();
+    let a2l_path = a2l_path.clone();
+    reload_a2l_state(&a2l_path, &mut state)?;
 
     Ok(deleted_count)
 }
@@ -669,9 +682,8 @@ pub fn save_a2l_changes(
 
     std::fs::write(a2l_path, new_content).map_err(|e| format!("写入 A2L 文件失败: {}", e))?;
 
-    let variables = A2lParser::parse_all_variables(&read_a2l_file(a2l_path)?);
-    state.a2l_variables = variables;
-    state.a2l_names = state.a2l_variables.iter().map(|v| v.name.clone()).collect();
+    let a2l_path = a2l_path.clone();
+    reload_a2l_state(&a2l_path, &mut state)?;
 
     Ok(result)
 }
@@ -759,9 +771,8 @@ pub fn update_a2l_addresses(state: State<Mutex<AppState>>) -> Result<UpdateAddre
 
     std::fs::write(a2l_path, new_content).map_err(|e| format!("写入 A2L 文件失败: {}", e))?;
 
-    let variables = A2lParser::parse_all_variables(&read_a2l_file(a2l_path)?);
-    state.a2l_variables = variables;
-    state.a2l_names = state.a2l_variables.iter().map(|v| v.name.clone()).collect();
+    let a2l_path = a2l_path.clone();
+    reload_a2l_state(&a2l_path, &mut state)?;
 
     Ok(UpdateAddressResult { updated, skipped })
 }
@@ -772,6 +783,9 @@ pub struct CompuMethodSummary {
     pub conversion_type: String,
     pub summary: String,
     pub unit: String,
+    /// 仅线性规则有值
+    pub f: Option<f64>,
+    pub offset: Option<f64>,
     pub ref_count: usize,
 }
 
@@ -841,24 +855,28 @@ pub fn list_compu_methods(
     state: State<Mutex<AppState>>,
 ) -> Result<Vec<CompuMethodSummary>, String> {
     let state = state.lock().map_err(|e| e.to_string())?;
-    let a2l_path = state.a2l_path.as_ref().ok_or("未加载 A2L 文件")?;
-    let content = read_a2l_file(a2l_path)?;
-    let methods = A2lParser::parse_compu_methods(&content);
-    let variables = &state.a2l_variables;
+    state.a2l_path.as_ref().ok_or("未加载 A2L 文件")?;
 
-    let summaries: Vec<CompuMethodSummary> = methods
+    // 规则列表在加载和每次保存时已经随变量一起解析好，这里直接读缓存
+    let summaries: Vec<CompuMethodSummary> = state
+        .compu_methods
         .iter()
         .map(|m| {
-            let ref_count = variables
-                .iter()
-                .filter(|v| v.compu_method.as_deref() == Some(&m.name))
-                .count();
+            let is_linear = m.conversion_type == CompuMethodType::LINEAR;
+            // 引用式的表，项数在别处的表块里
+            let summary = match (state.tab_ref_pairs.get(&m.name), &m.conversion_type) {
+                (Some(pairs), CompuMethodType::TAB_VERB) => format!("{} 项文字表", pairs),
+                (Some(pairs), CompuMethodType::TAB_INTP) => format!("{} 项插值表", pairs),
+                _ => m.summary(),
+            };
             CompuMethodSummary {
                 name: m.name.clone(),
                 conversion_type: m.conversion_type.to_string(),
-                summary: m.summary(),
+                summary,
                 unit: m.unit.clone(),
-                ref_count,
+                f: is_linear.then_some(m.f),
+                offset: is_linear.then_some(m.offset),
+                ref_count: state.compu_ref_counts.get(&m.name).copied().unwrap_or(0),
             }
         })
         .collect();
@@ -872,13 +890,13 @@ pub fn get_compu_method(
     state: State<Mutex<AppState>>,
 ) -> Result<CompuMethod, String> {
     let state = state.lock().map_err(|e| e.to_string())?;
-    let a2l_path = state.a2l_path.as_ref().ok_or("未加载 A2L 文件")?;
-    let content = read_a2l_file(a2l_path)?;
-    let methods = A2lParser::parse_compu_methods(&content);
+    state.a2l_path.as_ref().ok_or("未加载 A2L 文件")?;
 
-    methods
-        .into_iter()
+    state
+        .compu_methods
+        .iter()
         .find(|m| m.name == name)
+        .cloned()
         .ok_or_else(|| format!("未找到 COMPU_METHOD: {}", name))
 }
 
@@ -897,9 +915,8 @@ pub fn save_compu_method_cmd(
 
     std::fs::write(a2l_path, new_content).map_err(|e| format!("写入 A2L 文件失败: {}", e))?;
 
-    let variables = A2lParser::parse_all_variables(&read_a2l_file(a2l_path)?);
-    state.a2l_variables = variables;
-    state.a2l_names = state.a2l_variables.iter().map(|v| v.name.clone()).collect();
+    let a2l_path = a2l_path.clone();
+    reload_a2l_state(&a2l_path, &mut state)?;
 
     Ok(())
 }
@@ -913,16 +930,20 @@ pub fn delete_compu_method_cmd(
     let a2l_path = state.a2l_path.as_ref().ok_or("未加载 A2L 文件")?;
     let content = read_a2l_file(a2l_path)?;
 
-    let ref_count = A2lParser::count_compu_method_refs(&content, &name);
+    // 引用数直接从已加载的变量里数，不用再解析整个文件
+    let ref_count = state
+        .a2l_variables
+        .iter()
+        .filter(|v| v.compu_method.as_deref() == Some(name.as_str()))
+        .count();
 
     let new_content = A2lParser::delete_compu_method(&content, &name)
         .map_err(|e| format!("删除 COMPU_METHOD 失败: {}", e))?;
 
     std::fs::write(a2l_path, new_content).map_err(|e| format!("写入 A2L 文件失败: {}", e))?;
 
-    let variables = A2lParser::parse_all_variables(&read_a2l_file(a2l_path)?);
-    state.a2l_variables = variables;
-    state.a2l_names = state.a2l_variables.iter().map(|v| v.name.clone()).collect();
+    let a2l_path = a2l_path.clone();
+    reload_a2l_state(&a2l_path, &mut state)?;
 
     Ok(ref_count)
 }

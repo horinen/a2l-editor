@@ -10,7 +10,7 @@ pub mod types;
 
 pub use a2l::{
     A2lEntryInfo, A2lGenerator, A2lParser, A2lVariable, AppendResult, CompuMethod,
-    CompuMethodType, ExportKind, PreviewResult, SaveResult, TabIntpPair, TabVerbPair,
+    CompuMethodType, ExportKind, ParsedA2l, PreviewResult, SaveResult, TabIntpPair, TabVerbPair,
     VariableChanges, VariableEdit,
 };
 pub use data_package::{DataPackage, PackageMeta, StaleProbe};

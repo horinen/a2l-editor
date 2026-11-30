@@ -1,9 +1,16 @@
 <script lang="ts">
   import {
-    a2lVariables, a2lSelectedNames, statusMessage
+    a2lVariables, a2lSelectedNames, a2lPath, statusMessage
   } from '$lib/stores';
-  import { saveA2lChanges, searchA2lVariables } from '$lib/commands';
+  import { saveA2lChanges } from '$lib/commands';
+  import {
+    linearRules, rulesLoading, formatRuleCoeffs, parseCoeffs, validateRuleName,
+    validateConversion, targetFromForm, prepareTarget, fillChange, applyConversion,
+    refreshRules, refreshConversionData, isProtectedConversion, conversionTypeLabel
+  } from '$lib/conversionRules';
+  import type { ConversionTarget } from '$lib/conversionRules';
   import type { A2lVariable, A2lVariableEdit } from '$lib/types';
+  import EditRuleDialog from './EditRuleDialog.svelte';
 
   const A2L_TYPES = ['UBYTE', 'SBYTE', 'UWORD', 'SWORD', 'ULONG', 'SLONG', 'A_UINT64', 'A_INT64', 'FLOAT32_IEEE', 'FLOAT64_IEEE'];
 
@@ -23,41 +30,29 @@
     return masks[dataType] || '0x00';
   }
 
-  /** 当前变量的线性转换状态快照；nonLinear 表示挂着文字表/插值表（保存时不破坏） */
+  /** 当前变量的线性转换状态快照；nonLinear 是只能看不能改的转换类型关键字（文字表/插值表/不支持的类型） */
   interface ConversionState {
     on: boolean;
+    ruleName: string | null;
     f: string;
     offset: string;
     unit: string;
-    nonLinear: 'TAB_VERB' | 'TAB_INTP' | null;
+    nonLinear: string | null;
     pairCount: number | null;
+    /** 保存前的转换设置签名，用来判断有没有改动 */
+    signature: string;
   }
 
-  function conversionStateFrom(v: A2lVariable): ConversionState {
-    const isLinear = v.compu_type === 'LINEAR' && v.f != null && v.offset != null;
-    const nonLinear = v.compu_type === 'TAB_VERB' || v.compu_type === 'TAB_INTP'
-      ? v.compu_type
-      : null;
-    return {
-      on: isLinear,
-      f: isLinear && v.f != null ? String(v.f) : '',
-      offset: isLinear && v.offset != null ? String(v.offset) : '',
-      unit: isLinear ? (v.unit || '') : '',
-      nonLinear,
-      pairCount: v.compu_pair_count,
-    };
-  }
+  /** 规则下拉框里除规则名以外的两个选项 */
+  const MANUAL_OPTION = '__manual__';
+  const NEW_OPTION = '__new__';
 
   let editBuffer = $state<{
     name: string;
     address: string;
     data_type: string;
     bit_mask: string;
-    conversionOn: boolean;
-    f: string;
-    offset: string;
-    unit: string;
-  }>({ name: '', address: '', data_type: '', bit_mask: '', conversionOn: false, f: '', offset: '', unit: '' });
+  }>({ name: '', address: '', data_type: '', bit_mask: '' });
 
   let originalValues = $state<{
     name: string;
@@ -68,135 +63,235 @@
 
   let originalConversion = $state<ConversionState | null>(null);
 
+  // 转换设置：单个和批量共用同一套控件
+  let conversionOn = $state(false);
+  let batchMode = $state<'linear' | 'off'>('linear');
+  let mode = $state<'rule' | 'new' | 'coefficients'>('rule');
+  let ruleName = $state('');
+  let newName = $state('');
+  let f = $state('');
+  let offset = $state('');
+  let unit = $state('');
+  let selectVal = $state('');
+
+  let editingRule = $state<string | null>(null);
   let isSaving = $state(false);
 
-  function handleConversionToggle() {
-    editBuffer.conversionOn = !editBuffer.conversionOn;
-    if (editBuffer.conversionOn) {
-      if (!editBuffer.f) editBuffer.f = '1';
-      if (!editBuffer.offset) editBuffer.offset = '0';
-    }
-  }
+  let selectedVariables = $derived.by(() => {
+    const byName = new Map<string, A2lVariable>($a2lVariables.map((v) => [v.name, v]));
+    return Array.from($a2lSelectedNames)
+      .map((name) => byName.get(name))
+      .filter((v): v is A2lVariable => v !== undefined);
+  });
 
-  let selectedVariable = $derived.by(() => {
-    const names = Array.from($a2lSelectedNames);
-    if (names.length !== 1) return null;
-    return $a2lVariables.find((v: A2lVariable) => v.name === names[0]) || null;
+  let single = $derived(selectedVariables.length === 1 ? (selectedVariables[0] ?? null) : null);
+
+  $effect(() => {
+    // 切换 A2L 文件时重新加载规则列表
+    $a2lPath;
+    void refreshRules();
   });
 
   $effect(() => {
-    if (selectedVariable) {
-      const conv = conversionStateFrom(selectedVariable);
-      editBuffer = {
-        name: selectedVariable.name,
-        address: selectedVariable.address || '',
-        data_type: selectedVariable.data_type,
-        bit_mask: selectedVariable.bit_mask || getDefaultBitMask(selectedVariable.data_type),
-        conversionOn: conv.on,
-        f: conv.f,
-        offset: conv.offset,
-        unit: conv.unit,
-      };
-      originalValues = {
-        name: selectedVariable.name,
-        address: selectedVariable.address || '',
-        data_type: selectedVariable.data_type,
-        bit_mask: selectedVariable.bit_mask || getDefaultBitMask(selectedVariable.data_type),
-      };
-      originalConversion = conv;
-    } else {
+    const v = single;
+    if (!v) {
       originalValues = null;
       originalConversion = null;
+      return;
+    }
+
+    const address = v.address || '';
+    const bitMask = v.bit_mask || getDefaultBitMask(v.data_type);
+    editBuffer = { name: v.name, address, data_type: v.data_type, bit_mask: bitMask };
+    originalValues = { name: v.name, address, data_type: v.data_type, bit_mask: bitMask };
+
+    // 依赖规则列表：列表加载完后按最新结果重新还原
+    const on = v.compu_type === 'LINEAR' && v.f != null && v.offset != null;
+    const ruleKnown = on && v.compu_method != null && $linearRules.some((r) => r.name === v.compu_method);
+    const fText = on && v.f != null ? String(v.f) : '';
+    const offsetText = on && v.offset != null ? String(v.offset) : '';
+    const unitText = on ? (v.unit || '') : '';
+    originalConversion = {
+      on,
+      ruleName: on ? v.compu_method : null,
+      f: fText,
+      offset: offsetText,
+      unit: unitText,
+      nonLinear: isProtectedConversion(v.compu_type) ? v.compu_type : null,
+      pairCount: v.compu_pair_count,
+      signature: !on
+        ? 'off'
+        : ruleKnown
+          ? `rule:${v.compu_method}`
+          : `coeff:${fText}|${offsetText}|${unitText}`,
+    };
+
+    conversionOn = on;
+    resetPicker();
+    if (on) {
+      if (ruleKnown && v.compu_method != null) {
+        mode = 'rule';
+        ruleName = v.compu_method;
+      } else {
+        // 规则不在列表里（引用未定义），退回按系数显示
+        mode = 'coefficients';
+        f = fText;
+        offset = offsetText;
+        unit = unitText;
+      }
     }
   });
 
-  let conversionChanged = $derived(
-    originalConversion && (
-      editBuffer.conversionOn !== originalConversion.on ||
-      (editBuffer.conversionOn && (
-        editBuffer.f !== originalConversion.f ||
-        editBuffer.offset !== originalConversion.offset ||
-        editBuffer.unit !== originalConversion.unit
-      ))
+  $effect(() => {
+    // 换了一批选中的变量时，把批量的设置恢复初始
+    if ($a2lSelectedNames.size > 1) {
+      batchMode = 'linear';
+      resetPicker();
+    }
+  });
+
+  $effect(() => {
+    selectVal = mode === 'rule' ? ruleName : mode === 'coefficients' ? MANUAL_OPTION : NEW_OPTION;
+  });
+
+  let currentRule = $derived($linearRules.find((r) => r.name === ruleName) ?? null);
+
+  let conversionError = $derived(
+    validateConversion(
+      { mode, ruleName, newName, f, offset, unit },
+      (name) => $linearRules.some((r) => r.name === name)
     )
   );
 
-  let hasChanges = $derived(
-    originalValues && (
+  /** 界面上的转换设置签名，和保存前的签名比较判断有没有改动 */
+  let signature = $derived.by(() => {
+    if (!conversionOn) return 'off';
+    if (mode === 'rule') return `rule:${ruleName}`;
+    const coeffs = `${f.trim()}|${offset.trim()}|${unit.trim()}`;
+    return mode === 'new' ? `new:${newName.trim()}|${coeffs}` : `coeff:${coeffs}`;
+  });
+
+  let hasFieldChanges = $derived(
+    !!originalValues && (
       editBuffer.name !== originalValues.name ||
       editBuffer.address !== originalValues.address ||
       editBuffer.data_type !== originalValues.data_type ||
-      editBuffer.bit_mask !== originalValues.bit_mask ||
-      conversionChanged
+      editBuffer.bit_mask !== originalValues.bit_mask
     )
   );
 
-  /** 把转换开关/输入框的状态写入 change；返回 false 表示校验失败 */
-  function buildConversionChange(change: A2lVariableEdit): boolean {
-    if (!conversionChanged || !originalConversion) return true;
+  let conversionChanged = $derived(originalConversion !== null && signature !== originalConversion.signature);
 
-    if (editBuffer.conversionOn) {
-      const fVal = parseFloat(editBuffer.f);
-      const offsetVal = parseFloat(editBuffer.offset);
-      if (!isFinite(fVal) || !isFinite(offsetVal)) {
-        statusMessage.set('❌ F 和 OFFSET 必须填写有效数字');
-        return false;
+  let batchInfo = $derived.by(() => {
+    let linear = 0;
+    let readOnly = 0;
+    for (const v of selectedVariables) {
+      if (v.compu_type === 'LINEAR') {
+        linear++;
+      } else if (isProtectedConversion(v.compu_type)) {
+        readOnly++;
       }
-      change.f = fVal;
-      change.offset = offsetVal;
-      change.unit = editBuffer.unit;
-    } else if (originalConversion.on) {
-      // 原本是线性转换，关闭 = 明确取消；文字表/插值表/IDENTICAL 保持不动
-      change.compu_method = 'NO_COMPU_METHOD';
     }
-    return true;
+    return { total: selectedVariables.length, linear, readOnly };
+  });
+
+  let canSave = $derived.by(() => {
+    if (isSaving) return false;
+    if (single) return (hasFieldChanges || conversionChanged) && (!conversionOn || conversionError === null);
+    return selectedVariables.length > 1 && (batchMode === 'off' || conversionError === null);
+  });
+
+  /** 选中的规则被多个变量共用时，说明"换规则"和"改规则"的影响范围不同 */
+  let sharedHint = $derived(
+    conversionOn && mode === 'rule' && currentRule && currentRule.refCount > 1
+      ? `${ruleName} 有 ${currentRule.refCount} 个变量在用。给当前变量换规则只影响它自己；点「✏️ 修改这条规则」会影响全部。`
+      : ''
+  );
+
+  function resetPicker() {
+    mode = 'rule';
+    ruleName = '';
+    newName = '';
+    f = '';
+    offset = '';
+    unit = '';
+  }
+
+  function handleConversionToggle() {
+    conversionOn = !conversionOn;
+  }
+
+  function handleRuleSelect() {
+    if (selectVal === MANUAL_OPTION || selectVal === NEW_OPTION) {
+      // 转去手填或新建时，用原来那条规则的系数做起点
+      const base = currentRule && Number.isFinite(currentRule.f) ? currentRule : null;
+      if (f === '' && offset === '') {
+        f = base ? String(base.f) : '1';
+        offset = base ? String(base.offset) : '0';
+        unit = base ? base.unit : '';
+      }
+      mode = selectVal === MANUAL_OPTION ? 'coefficients' : 'new';
+    } else {
+      mode = 'rule';
+      ruleName = selectVal;
+    }
   }
 
   async function handleSave() {
-    if (!originalValues || !hasChanges || isSaving) return;
+    if (!originalValues || !single || !canSave || isSaving) return;
 
     const change: A2lVariableEdit = {
       action: 'modify',
       originalName: originalValues.name,
     };
 
-    if (!buildConversionChange(change)) return;
+    isSaving = true;
+    statusMessage.set('⏳ 正在保存...');
 
-    if (editBuffer.name !== originalValues.name) change.name = editBuffer.name;
-    if (editBuffer.address !== originalValues.address) change.address = editBuffer.address;
-    if (editBuffer.data_type !== originalValues.data_type) change.data_type = editBuffer.data_type;
-    if (editBuffer.bit_mask !== originalValues.bit_mask) change.bit_mask = editBuffer.bit_mask;
+    try {
+      if (conversionChanged) {
+        const target: ConversionTarget = conversionOn
+          ? targetFromForm({ mode, ruleName, newName, f, offset, unit })
+          : { kind: 'off' };
+        await prepareTarget(target);
+        fillChange(change, target);
+      }
+
+      if (editBuffer.name !== originalValues.name) change.name = editBuffer.name;
+      if (editBuffer.address !== originalValues.address) change.address = editBuffer.address;
+      if (editBuffer.data_type !== originalValues.data_type) change.data_type = editBuffer.data_type;
+      if (editBuffer.bit_mask !== originalValues.bit_mask) change.bit_mask = editBuffer.bit_mask;
+
+      await saveA2lChanges([change]);
+      await refreshConversionData();
+      statusMessage.set('✅ 已保存');
+    } catch (e) {
+      statusMessage.set(`❌ 保存失败: ${e}`);
+    }
+
+    isSaving = false;
+  }
+
+  async function handleBatchSave() {
+    if (!canSave || isSaving) return;
 
     isSaving = true;
     statusMessage.set('⏳ 正在保存...');
 
     try {
-      await saveA2lChanges([change]);
-
-      const variables = await searchA2lVariables('', 0, 10000);
-      a2lVariables.set(variables);
-
-      const origName = originalValues?.name || '';
-      const updatedVar = variables.find((v: A2lVariable) => v.name === (change.name || origName));
-      if (updatedVar) {
-        const conv = conversionStateFrom(updatedVar);
-        originalValues = {
-          name: updatedVar.name,
-          address: updatedVar.address || '',
-          data_type: updatedVar.data_type,
-          bit_mask: updatedVar.bit_mask || getDefaultBitMask(updatedVar.data_type),
-        };
-        originalConversion = conv;
-      } else {
-        originalValues = {
-          name: editBuffer.name,
-          address: editBuffer.address,
-          data_type: editBuffer.data_type,
-          bit_mask: editBuffer.bit_mask,
-        };
-      }
-
-      statusMessage.set('✅ 已保存');
+      const target: ConversionTarget = batchMode === 'off'
+        ? { kind: 'off' }
+        : targetFromForm({ mode, ruleName, newName, f, offset, unit });
+      const { applied, skipped } = await applyConversion(
+        selectedVariables.map((v) => v.name),
+        target,
+        { skipProtected: true }
+      );
+      const done = batchMode === 'off' ? `已关闭 ${applied} 个变量的转换` : `已给 ${applied} 个变量设置转换`;
+      statusMessage.set(`✅ ${done}${skipped > 0 ? `（另有 ${skipped} 个文字表或不支持类型的变量未改动）` : ''}`);
+      // 保存成功后回到初始状态，保存按钮随之变灰，表示这一批已经处理完
+      batchMode = 'linear';
+      resetPicker();
     } catch (e) {
       statusMessage.set(`❌ 保存失败: ${e}`);
     }
@@ -205,18 +300,109 @@
   }
 </script>
 
-{#if selectedVariable && originalValues}
+{#snippet conversionPicker()}
+  {@const nameError = mode === 'new' && newName.trim() !== '' ? validateRuleName(newName) : null}
+  {@const coeffError = parseCoeffs(f, offset)}
+  <div class="editor-row">
+    <label>
+      <span class="field-label">规则</span>
+      <select class="field-select" bind:value={selectVal} onchange={handleRuleSelect} disabled={isSaving}>
+        <option value="">— 选择已有规则 —</option>
+        {#if $rulesLoading && $linearRules.length === 0}
+          <option value="" disabled>规则加载中…</option>
+        {/if}
+        <optgroup label="已有的规则">
+          {#each $linearRules as r (r.name)}
+            <option value={r.name}>{r.name}（{formatRuleCoeffs(r)}）</option>
+          {/each}
+        </optgroup>
+        <optgroup label="其他">
+          <option value={MANUAL_OPTION}>✍ 手动填系数（不起名）</option>
+          <option value={NEW_OPTION}>➕ 新建规则…</option>
+        </optgroup>
+      </select>
+    </label>
+    {#if mode === 'rule' && currentRule}
+      <button
+        class="btn-link"
+        onclick={() => (editingRule = currentRule.name)}
+        disabled={isSaving}
+        title="修改规则本身，所有使用它的变量都会跟着变">✏️ 修改这条规则</button>
+    {/if}
+  </div>
+  {#if mode === 'rule' && currentRule}
+    <div class="rule-readonly">
+      <span>F <b>{Number.isFinite(currentRule.f) ? currentRule.f : '—'}</b></span>
+      <span>OFFSET <b>{Number.isFinite(currentRule.offset) ? currentRule.offset : '—'}</b></span>
+      <span>Unit <b>{currentRule.unit || '—'}</b></span>
+    </div>
+  {:else if mode !== 'rule'}
+    {#if mode === 'new'}
+      <div class="editor-row">
+        <label>
+          <span class="field-label">规则名</span>
+          <input
+            type="text"
+            bind:value={newName}
+            class="field-input"
+            placeholder="如 Temp_C"
+            disabled={isSaving}
+          />
+        </label>
+      </div>
+    {/if}
+    <div class="editor-row">
+      <label>
+        <span class="field-label">F (斜率)</span>
+        <input
+          type="text"
+          bind:value={f}
+          class="field-input"
+          placeholder="如 0.5, 1.0, 0.01"
+          disabled={isSaving}
+        />
+      </label>
+      <label>
+        <span class="field-label">OFFSET</span>
+        <input
+          type="text"
+          bind:value={offset}
+          class="field-input"
+          placeholder="如 0, -273.15, 10"
+          disabled={isSaving}
+        />
+      </label>
+      <label>
+        <span class="field-label">Unit</span>
+        <input
+          type="text"
+          bind:value={unit}
+          class="field-input"
+          placeholder="如 °C, rpm, ms"
+          disabled={isSaving}
+        />
+      </label>
+    </div>
+    {#if nameError}
+      <p class="error-text">{nameError}</p>
+    {:else if typeof coeffError === 'string' && f.trim() !== '' && offset.trim() !== ''}
+      <p class="error-text">{coeffError}</p>
+    {/if}
+  {/if}
+{/snippet}
+
+{#if single && originalValues}
   <div class="editor">
     <div class="editor-header">
       <span class="label">编辑:</span>
       <span class="var-name">{originalValues.name}</span>
     </div>
-    
+
     <div class="editor-row">
       <label>
         <span class="field-label">名称</span>
-        <input 
-          type="text" 
+        <input
+          type="text"
           bind:value={editBuffer.name}
           class="field-input"
           disabled={isSaving}
@@ -224,8 +410,8 @@
       </label>
       <label>
         <span class="field-label">地址</span>
-        <input 
-          type="text" 
+        <input
+          type="text"
           bind:value={editBuffer.address}
           class="field-input"
           placeholder="0x..."
@@ -233,7 +419,7 @@
         />
       </label>
     </div>
-    
+
     <div class="editor-row">
       <label>
         <span class="field-label">数据类型</span>
@@ -245,8 +431,8 @@
       </label>
       <label>
         <span class="field-label">BIT_MASK</span>
-        <input 
-          type="text" 
+        <input
+          type="text"
           bind:value={editBuffer.bit_mask}
           class="field-input"
           placeholder="0x... (可选)"
@@ -264,7 +450,7 @@
         <input
           type="checkbox"
           class="toggle-checkbox"
-          checked={editBuffer.conversionOn}
+          checked={conversionOn}
           onchange={handleConversionToggle}
           disabled={isSaving}
         />
@@ -272,52 +458,25 @@
       </label>
       {#if originalConversion?.nonLinear}
         <span class="nonlinear-hint">
-          当前为{originalConversion.nonLinear === 'TAB_VERB' ? '文字表' : '插值表'}转换{originalConversion.pairCount ? `（${originalConversion.pairCount} 项）` : ''}，保持关闭保存不会改动它；开启并保存将替换为线性转换
+          当前为{conversionTypeLabel(originalConversion.nonLinear)}转换{originalConversion.pairCount ? `（${originalConversion.pairCount} 项）` : ''}，保持关闭保存不会改动它；开启并保存将替换为线性转换
         </span>
       {/if}
     </div>
 
-    <div class="editor-row" class:disabled-row={!editBuffer.conversionOn}>
-      <label>
-        <span class="field-label">F (斜率)</span>
-        <input
-          type="text"
-          bind:value={editBuffer.f}
-          class="field-input"
-          placeholder="如 0.5, 1.0, 0.01"
-          disabled={isSaving || !editBuffer.conversionOn}
-        />
-      </label>
-      <label>
-        <span class="field-label">OFFSET</span>
-        <input
-          type="text"
-          bind:value={editBuffer.offset}
-          class="field-input"
-          placeholder="如 0, -273.15, 10"
-          disabled={isSaving || !editBuffer.conversionOn}
-        />
-      </label>
-      <label>
-        <span class="field-label">Unit</span>
-        <input
-          type="text"
-          bind:value={editBuffer.unit}
-          class="field-input"
-          placeholder="如 °C, rpm, ms"
-          disabled={isSaving || !editBuffer.conversionOn}
-        />
-      </label>
-    </div>
-    {#if !editBuffer.conversionOn && !originalConversion?.nonLinear}
+    {#if conversionOn}
+      {@render conversionPicker()}
+      {#if sharedHint}
+        <p class="hint-text">{sharedHint}</p>
+      {/if}
+    {:else if !originalConversion?.nonLinear}
       <p class="hint-text">未启用转换，物理值 = 原始值</p>
     {/if}
-    
+
     <div class="editor-actions">
-      <button 
-        class="btn btn-primary" 
+      <button
+        class="btn btn-primary"
         onclick={handleSave}
-        disabled={!hasChanges || isSaving}
+        disabled={!canSave || isSaving}
       >
         {#if isSaving}
           保存中...
@@ -327,10 +486,49 @@
       </button>
     </div>
   </div>
-{:else if $a2lSelectedNames.size > 1}
-  <div class="editor placeholder">
-    <span class="placeholder-text">已选中 {$a2lSelectedNames.size} 个变量</span>
-    <span class="placeholder-hint">请选择单个变量进行编辑</span>
+{:else if selectedVariables.length > 1}
+  <div class="editor">
+    <div class="editor-header">
+      <span class="label">批量设置:</span>
+      <span class="var-name">已选中 {batchInfo.total} 个变量，保存后对所有选中变量生效</span>
+    </div>
+
+    <div class="conversion-toggle-row radio-row">
+      <label class="toggle-label">
+        <input type="radio" class="toggle-checkbox" name="batch-mode" value="linear" bind:group={batchMode} disabled={isSaving} />
+        <span>设置为线性转换</span>
+      </label>
+      <label class="toggle-label">
+        <input type="radio" class="toggle-checkbox" name="batch-mode" value="off" bind:group={batchMode} disabled={isSaving} />
+        <span>关闭转换（物理值 = 原始值）</span>
+      </label>
+    </div>
+
+    {#if batchMode === 'linear'}
+      {@render conversionPicker()}
+      {#if batchInfo.linear > 0}
+        <p class="notice">其中 {batchInfo.linear} 个变量已有线性转换，保存后会被替换。</p>
+      {/if}
+    {:else if batchInfo.linear > 0}
+      <p class="notice">其中 {batchInfo.linear} 个变量已有线性转换，保存后会被关闭。</p>
+    {/if}
+    {#if batchInfo.readOnly > 0}
+      <p class="notice">其中 {batchInfo.readOnly} 个变量的转换是文字表或不支持的类型，不会改动。</p>
+    {/if}
+
+    <div class="editor-actions">
+      <button
+        class="btn btn-primary"
+        onclick={handleBatchSave}
+        disabled={!canSave || isSaving}
+      >
+        {#if isSaving}
+          保存中...
+        {:else}
+          💾 保存
+        {/if}
+      </button>
+    </div>
   </div>
 {:else}
   <div class="editor placeholder">
@@ -339,8 +537,14 @@
   </div>
 {/if}
 
+{#if editingRule}
+  <EditRuleDialog name={editingRule} onclose={() => (editingRule = null)} />
+{/if}
+
 <style>
   .editor {
+    height: 100%;
+    overflow-y: auto;
     padding: 8px 12px;
     background: var(--bg);
     border-top: 1px solid var(--border);
@@ -391,6 +595,7 @@
 
   .editor-row label {
     flex: 1;
+    min-width: 0;
     display: flex;
     align-items: center;
     gap: 6px;
@@ -404,6 +609,7 @@
 
   .field-input, .field-select {
     flex: 1;
+    min-width: 0;
     padding: 4px 8px;
     background: var(--bg);
     border: 1px solid var(--border);
@@ -425,6 +631,35 @@
 
   .field-select {
     cursor: pointer;
+  }
+
+  .rule-readonly {
+    display: flex;
+    gap: 14px;
+    margin: 0 0 6px 56px;
+    font-size: 11px;
+    color: var(--text-muted);
+  }
+
+  .rule-readonly b {
+    color: var(--text);
+    font-family: monospace;
+    font-weight: 500;
+  }
+
+  .btn-link {
+    background: none;
+    border: none;
+    color: var(--accent);
+    cursor: pointer;
+    font-size: 11px;
+    padding: 0 4px;
+    white-space: nowrap;
+  }
+
+  .btn-link:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
   }
 
   .editor-actions {
@@ -486,6 +721,10 @@
     flex-wrap: wrap;
   }
 
+  .radio-row {
+    gap: 16px;
+  }
+
   .toggle-label {
     display: flex;
     align-items: center;
@@ -514,7 +753,16 @@
     opacity: 0.8;
   }
 
-  .editor-row.disabled-row {
-    opacity: 0.45;
+  .notice {
+    font-size: 11px;
+    color: var(--text-muted);
+    margin: 0 0 6px 0;
+    opacity: 0.9;
+  }
+
+  .error-text {
+    font-size: 11px;
+    color: #f44336;
+    margin: 0 0 6px 0;
   }
 </style>

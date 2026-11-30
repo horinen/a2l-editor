@@ -27,10 +27,10 @@
   let showAddDialog = $state(false);
   let showImportDialog = $state(false);
   
-  // 编辑器面板高度 (像素)
-  let editorHeight = $state(120);
+  // 编辑器面板高度 (像素)；默认值要放得下编辑区，内容超出时编辑区内部滚动
+  let editorHeight = $state(220);
   let isResizingEditor = $state(false);
-  const MIN_EDITOR_HEIGHT = 80;
+  const MIN_EDITOR_HEIGHT = 100;
   const MAX_EDITOR_HEIGHT_RATIO = 0.6;
   
   // 列宽状态 (百分比)

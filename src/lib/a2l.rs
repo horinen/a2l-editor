@@ -2,7 +2,7 @@ use crate::types::{infer_a2l_type, A2lEntry, Endianness, Variable};
 use anyhow::{Context, Result};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 
 fn read_file_lossy(path: &std::path::Path) -> Result<String> {
@@ -60,6 +60,26 @@ pub struct SaveResult {
     pub deleted: usize,
     pub added: usize,
     pub skipped: usize,
+}
+
+/// 一次解析 A2L 得到的结果：变量和转换规则
+#[derive(Debug, Default)]
+pub struct ParsedA2l {
+    pub variables: Vec<A2lVariable>,
+    /// 受支持的转换规则（LINEAR / TAB_VERB / TAB_INTP / IDENTICAL）
+    pub compu_methods: Vec<CompuMethod>,
+    /// 引用式文字表/插值表的真实项数：规则名 → 项数
+    pub tab_ref_pairs: HashMap<String, usize>,
+}
+
+/// 一次扫描全部 COMPU_METHOD 得到的规则信息
+#[derive(Debug, Default)]
+struct CompuScan {
+    methods: Vec<CompuMethod>,
+    /// 不支持的规则（FORM / RAT_FUNC 等）：名字 → 类型关键字。只读，不参与编辑
+    unsupported: HashMap<String, String>,
+    /// 引用式文字表/插值表的真实项数：规则名 → 项数
+    tab_ref_pairs: HashMap<String, usize>,
 }
 
 pub struct A2lGenerator {
@@ -136,6 +156,15 @@ impl CompuMethod {
             CompuMethodType::TAB_VERB => format!("{} 项文字表", self.verb_pairs.len()),
             CompuMethodType::TAB_INTP => format!("{} 项插值表", self.intp_pairs.len()),
             CompuMethodType::IDENTICAL => "无转换".to_string(),
+        }
+    }
+
+    /// 表类规则自己带的项数（文字表或插值表）；引用式的表这里数不到，要看 ParsedA2l::tab_ref_pairs
+    fn pair_count(&self) -> usize {
+        match self.conversion_type {
+            CompuMethodType::TAB_VERB => self.verb_pairs.len(),
+            CompuMethodType::TAB_INTP => self.intp_pairs.len(),
+            _ => 0,
         }
     }
 }
@@ -792,13 +821,25 @@ impl A2lGenerator {
     }
 
     /// 修改指定变量的属性
+    /// 修改单个变量；多个变量请用 modify_variables，一次扫描改完
     pub fn modify_variable(
         content: &str,
         original_name: &str,
         changes: &VariableChanges,
     ) -> Result<String> {
+        Self::modify_variables(content, &[(original_name, changes)])
+    }
+
+    /// 一次扫描同时修改多个变量。逐个变量各扫一遍整个文件的做法在批量时太慢
+    pub fn modify_variables(
+        content: &str,
+        edits: &[(&str, &VariableChanges)],
+    ) -> Result<String> {
+        use std::collections::HashMap;
+
+        let changes_by_name: HashMap<&str, &VariableChanges> = edits.iter().copied().collect();
         let lines: Vec<&str> = content.lines().collect();
-        let mut result = String::new();
+        let mut result = String::with_capacity(content.len() + 1024);
         let mut i = 0;
 
         while i < lines.len() {
@@ -833,32 +874,30 @@ impl A2lGenerator {
                     current_var_name = rest.trim().split_whitespace().next().unwrap_or("");
                 }
 
-                if current_var_name == original_name {
+                if let Some(changes) = changes_by_name.get(current_var_name) {
                     let modified_block = Self::apply_changes_to_block(
                         &lines[block_start..=block_end],
                         changes,
                         is_measurement,
                     )?;
                     result.push_str(&modified_block);
-                    i = block_end + 1;
-                    continue;
                 } else {
                     for j in block_start..=block_end {
                         result.push_str(lines[j]);
                         result.push('\n');
                     }
-                    i = block_end + 1;
                 }
-            } else {
-                result.push_str(lines[i]);
-                result.push('\n');
-                i += 1;
+                i = block_end + 1;
+                continue;
             }
+
+            result.push_str(lines[i]);
+            result.push('\n');
+            i += 1;
         }
 
         Ok(result)
     }
-
     fn apply_changes_to_block(
         block_lines: &[&str],
         changes: &VariableChanges,
@@ -1168,18 +1207,31 @@ impl A2lGenerator {
             );
         }
 
+        // 修改和删除各自合并成一次扫描（逐个处理在批量时太慢）；新增仍是逐个插入
+        let modifies: Vec<(&str, &VariableChanges)> = modified_edits
+            .iter()
+            .filter(|e| e.action == "modify")
+            .filter_map(|e| e.changes.as_ref().map(|c| (e.original_name.as_str(), c)))
+            .collect();
+        if !modifies.is_empty() {
+            result = Self::modify_variables(&result, &modifies)?;
+            save_result.modified += modifies.len();
+        }
+
+        let deletes: Vec<String> = modified_edits
+            .iter()
+            .filter(|e| e.action == "delete")
+            .map(|e| e.original_name.clone())
+            .collect();
+        if !deletes.is_empty() {
+            result = Self::remove_variables(&result, &deletes)?;
+            save_result.deleted += deletes.len();
+        }
+
         for edit in &modified_edits {
             match edit.action.as_str() {
-                "modify" => {
-                    if let Some(ref changes) = edit.changes {
-                        result = Self::modify_variable(&result, &edit.original_name, changes)?;
-                        save_result.modified += 1;
-                    }
-                }
-                "delete" => {
-                    result = Self::remove_variables(&result, &[edit.original_name.clone()])?;
-                    save_result.deleted += 1;
-                }
+                // 修改和删除已在前面批量处理
+                "modify" | "delete" => {}
                 "add" => {
                     if let Some(ref entry_info) = edit.entry {
                         if existing_names.contains(&entry_info.full_name) {
@@ -1275,20 +1327,30 @@ impl A2lParser {
 
     /// 解析 A2L 文件中所有 MEASUREMENT 和 CHARACTERISTIC 变量
     pub fn parse_all_variables(content: &str) -> Vec<A2lVariable> {
+        Self::parse_a2l(content).variables
+    }
+
+    /// 一次解析：变量和转换规则，并补全每个变量引用的规则信息
+    pub fn parse_a2l(content: &str) -> ParsedA2l {
+        let scan = Self::scan_compu_methods(content);
         let mut variables = Self::parse_variable_blocks(content);
-        Self::resolve_compu_info(content, &mut variables);
-        variables
+        Self::resolve_compu_info(&scan, &mut variables);
+        ParsedA2l {
+            variables,
+            compu_methods: scan.methods,
+            tab_ref_pairs: scan.tab_ref_pairs,
+        }
     }
 
     /// 根据文件中实际定义的 COMPU_METHOD 块补充转换类型、系数与单位，
     /// 覆盖仅按 CM 名字解码的回显（外部工具命名的转换也能读出系数）
-    fn resolve_compu_info(content: &str, variables: &mut [A2lVariable]) {
+    fn resolve_compu_info(scan: &CompuScan, variables: &mut [A2lVariable]) {
         use std::collections::HashMap;
 
-        let parsed_methods = A2lParser::parse_compu_methods(content);
-        let methods: HashMap<String, &CompuMethod> = parsed_methods
+        let methods: HashMap<&str, &CompuMethod> = scan
+            .methods
             .iter()
-            .map(|m| (m.name.clone(), m))
+            .map(|m| (m.name.as_str(), m))
             .collect();
 
         for var in variables.iter_mut() {
@@ -1297,8 +1359,11 @@ impl A2lParser {
                 _ => continue,
             };
             let Some(m) = methods.get(cm_name) else {
-                // 引用未定义：名字以 CM_F 开头的按线性系数解码结果处理
-                if var.f.is_some() {
+                if let Some(keyword) = scan.unsupported.get(cm_name) {
+                    // 不支持的类型：记下类型关键字，前端据此只读保护
+                    var.compu_type = Some(keyword.clone());
+                } else if var.f.is_some() {
+                    // 引用未定义：名字以 CM_F 开头的按线性系数解码结果处理
                     var.compu_type = Some("LINEAR".to_string());
                 }
                 continue;
@@ -1312,17 +1377,19 @@ impl A2lParser {
                         var.unit = Some(m.unit.clone());
                     }
                 }
-                CompuMethodType::TAB_VERB => {
-                    var.compu_pair_count = Some(m.verb_pairs.len());
-                }
-                CompuMethodType::TAB_INTP => {
-                    var.compu_pair_count = Some(m.intp_pairs.len());
+                CompuMethodType::TAB_VERB | CompuMethodType::TAB_INTP => {
+                    // 引用式的表，项数在别处的表块里；内联的表直接数自己的
+                    let pairs = scan
+                        .tab_ref_pairs
+                        .get(&m.name)
+                        .copied()
+                        .unwrap_or_else(|| m.pair_count());
+                    var.compu_pair_count = Some(pairs);
                 }
                 CompuMethodType::IDENTICAL => {}
             }
         }
     }
-
     fn parse_variable_blocks(content: &str) -> Vec<A2lVariable> {
         let mut variables = Vec::new();
         let mut in_measurement = false;
@@ -1522,43 +1589,213 @@ impl A2lParser {
     }
 
     pub fn parse_compu_methods(content: &str) -> Vec<CompuMethod> {
-        let mut methods = Vec::new();
-        let mut in_compu_method = false;
-        let mut current_block_lines = Vec::new();
+        Self::scan_compu_methods(content).methods
+    }
+
+    /// 一次扫描全部 COMPU_METHOD 块，连同不支持的规则和引用式的表块一起收集
+    fn scan_compu_methods(content: &str) -> CompuScan {
+        let mut scan = CompuScan::default();
+        // (规则名, 引用的表名)：表块可能写在规则后面，扫描完再解析项数
+        let mut tab_refs: Vec<(String, String)> = Vec::new();
+        // 表块（COMPU_VTAB / COMPU_TAB）：表名 → 项数
+        let mut tables: HashMap<String, usize> = HashMap::new();
+
+        let mut method_lines: Vec<&str> = Vec::new();
+        let mut in_method = false;
+        // 正在读的表块：(表名, 头部声明的项数, 实际数出的项数)
+        let mut table: Option<(String, Option<usize>, usize)> = None;
 
         for line in content.lines() {
             let trimmed = line.trim();
 
             if trimmed.starts_with("/begin COMPU_METHOD") {
-                in_compu_method = true;
-                current_block_lines.clear();
-                current_block_lines.push(trimmed);
+                in_method = true;
+                method_lines.clear();
+                method_lines.push(trimmed);
                 continue;
             }
 
             if trimmed.starts_with("/end COMPU_METHOD") {
-                if in_compu_method && !current_block_lines.is_empty() {
-                    if let Some(method) = Self::parse_compu_method_block(&current_block_lines) {
-                        methods.push(method);
-                    }
+                if in_method && !method_lines.is_empty() {
+                    Self::collect_compu_method(&method_lines, &mut scan, &mut tab_refs);
                 }
-                in_compu_method = false;
-                current_block_lines.clear();
+                in_method = false;
+                method_lines.clear();
                 continue;
             }
 
-            if in_compu_method {
-                current_block_lines.push(trimmed);
+            if in_method {
+                method_lines.push(trimmed);
+                continue;
+            }
+
+            if trimmed.starts_with("/begin COMPU_VTAB") || trimmed.starts_with("/begin COMPU_TAB")
+            {
+                // 头部：/begin 关键字 名字 描述 类型 项数
+                let parts: Vec<&str> = trimmed.split_whitespace().collect();
+                let name = parts.get(2).copied().unwrap_or_default().to_string();
+                let declared = parts.get(5).and_then(|p| p.parse::<usize>().ok());
+                table = Some((name, declared, 0));
+                continue;
+            }
+
+            if trimmed.starts_with("/end COMPU_VTAB") || trimmed.starts_with("/end COMPU_TAB") {
+                if let Some((name, declared, counted)) = table.take() {
+                    // 以头部声明的项数为准，头部读不出来时用数出来的
+                    tables.insert(name, declared.unwrap_or(counted));
+                }
+                continue;
+            }
+
+            if let Some((_, _, counted)) = table.as_mut() {
+                let is_pair = trimmed
+                    .split_whitespace()
+                    .next()
+                    .map(|t| t.parse::<f64>().is_ok())
+                    .unwrap_or(false);
+                if is_pair {
+                    *counted += 1;
+                }
             }
         }
 
-        methods
+        for (method_name, table_name) in tab_refs {
+            if let Some(pairs) = tables.get(&table_name) {
+                scan.tab_ref_pairs.insert(method_name, *pairs);
+            }
+        }
+        scan
+    }
+
+    /// 解析一个规则块：受支持的进 methods，不支持的只记下名字和类型关键字
+    fn collect_compu_method(
+        block_lines: &[&str],
+        scan: &mut CompuScan,
+        tab_refs: &mut Vec<(String, String)>,
+    ) {
+        let (name, _) = Self::compu_method_header(block_lines);
+        if name.is_empty() || name == "NO_COMPU_METHOD" {
+            return;
+        }
+        let keyword = Self::compu_method_type_keyword(block_lines);
+        match Self::parse_compu_method_block(block_lines) {
+            Some(method) => {
+                if let Some(target) = Self::compu_tab_ref(block_lines) {
+                    tab_refs.push((method.name.clone(), target));
+                }
+                scan.methods.push(method);
+            }
+            None => {
+                let keyword = if keyword.is_empty() {
+                    "UNKNOWN"
+                } else {
+                    keyword.as_str()
+                };
+                scan.unsupported.insert(name, keyword.to_string());
+            }
+        }
+    }
+
+    /// 规则块引用的表名（COMPU_TAB_REF xxx）；没有则为 None
+    fn compu_tab_ref(block_lines: &[&str]) -> Option<String> {
+        block_lines
+            .iter()
+            .skip(1)
+            .find(|l| l.starts_with("COMPU_TAB_REF"))
+            .and_then(|l| l.split_whitespace().nth(1).map(|t| t.to_string()))
+    }
+
+    /// 规则块的名字和描述：名字在 /begin 行上，或另起一行（本工具生成的写法）
+    fn compu_method_header(block_lines: &[&str]) -> (String, String) {
+        if let Some(begin) = block_lines.first() {
+            let mut parts = begin.splitn(3, char::is_whitespace);
+            if let (Some(_), Some(_), Some(rest)) = (parts.next(), parts.next(), parts.next()) {
+                let tokens = Self::split_tokens(rest);
+                if let Some(name) = tokens.first() {
+                    return (name.clone(), Self::quoted_text(tokens.get(1)));
+                }
+            }
+        }
+        for line in block_lines.iter().skip(1) {
+            let tokens = Self::split_tokens(line);
+            if tokens.is_empty() {
+                continue;
+            }
+            return (tokens[0].clone(), Self::quoted_text(tokens.get(1)));
+        }
+        (String::new(), String::new())
+    }
+
+    /// 带引号的词去掉引号；没有则为空
+    fn quoted_text(token: Option<&String>) -> String {
+        token
+            .map(|t| t.trim_matches('"').to_string())
+            .unwrap_or_default()
+    }
+
+    /// 按空白切分，引号内的内容算一个词（保留引号）
+    fn split_tokens(s: &str) -> Vec<String> {
+        let mut tokens = Vec::new();
+        let mut current = String::new();
+        let mut in_quotes = false;
+        for ch in s.chars() {
+            if ch == '"' {
+                current.push(ch);
+                in_quotes = !in_quotes;
+            } else if ch.is_whitespace() && !in_quotes {
+                if !current.is_empty() {
+                    tokens.push(std::mem::take(&mut current));
+                }
+            } else {
+                current.push(ch);
+            }
+        }
+        if !current.is_empty() {
+            tokens.push(current);
+        }
+        tokens
+    }
+
+    /// 规则块的类型关键字（LINEAR / TAB_VERB / FORM 等）；没有可识别的则为空
+    fn compu_method_type_keyword(block_lines: &[&str]) -> String {
+        const KEYWORDS: &[&str] = &[
+            "LINEAR",
+            "TAB_INTP",
+            "TAB_NOINTP",
+            "TAB_VERB",
+            "IDENTICAL",
+            "RAT_FUNC",
+            "FORM",
+            "SCALE_LINEAR",
+            "COMPU_VTAB",
+            "COMPU_VTAB_RANGE",
+        ];
+        for line in block_lines.iter().skip(1) {
+            if let Some(first) = line.split_whitespace().next() {
+                if KEYWORDS.contains(&first) {
+                    return first.to_string();
+                }
+            }
+        }
+        String::new()
     }
 
     fn parse_compu_method_block(block_lines: &[&str]) -> Option<CompuMethod> {
-        let mut name = String::new();
-        let mut description = String::new();
-        let mut conversion_type_str = String::new();
+        let (name, mut description) = Self::compu_method_header(block_lines);
+        let conversion_type_str = Self::compu_method_type_keyword(block_lines);
+        if name.is_empty() || name == "NO_COMPU_METHOD" {
+            return None;
+        }
+
+        let conversion_type = match conversion_type_str.as_str() {
+            "LINEAR" => CompuMethodType::LINEAR,
+            "TAB_VERB" => CompuMethodType::TAB_VERB,
+            "TAB_INTP" => CompuMethodType::TAB_INTP,
+            "IDENTICAL" => CompuMethodType::IDENTICAL,
+            // 其他类型（FORM / RAT_FUNC 等）不支持，不能当成 LINEAR；由调用方记为只读
+            _ => return None,
+        };
+
         let mut unit = String::new();
         let mut f = 1.0;
         let mut offset = 0.0;
@@ -1566,27 +1803,8 @@ impl A2lParser {
         let mut default_value = String::new();
         let mut intp_pairs: Vec<TabIntpPair> = Vec::new();
 
-        let mut full_block = block_lines.join("\n");
-
-        for line in block_lines {
+        for line in block_lines.iter().skip(1) {
             let trimmed = line.trim();
-
-            if trimmed.starts_with("/begin COMPU_METHOD") {
-                let parts: Vec<&str> = trimmed.splitn(4, ' ').collect();
-                if parts.len() >= 3 {
-                    name = parts[2].to_string();
-                }
-                if trimmed.starts_with('"') {
-                    if let Some(start) = trimmed.find('"') {
-                        if let Some(end) = trimmed.rfind('"') {
-                            if end > start {
-                                description = trimmed[start + 1..end].to_string();
-                            }
-                        }
-                    }
-                }
-                continue;
-            }
 
             if trimmed.starts_with("COEFFS") {
                 let parts: Vec<&str> = trimmed.split_whitespace().collect();
@@ -1602,11 +1820,16 @@ impl A2lParser {
                 || trimmed.starts_with("TAB_INTP")
                 || trimmed.starts_with("IDENTICAL")
             {
-                let parts: Vec<&str> = trimmed.split_whitespace().collect();
-                conversion_type_str = parts[0].to_string();
-                if parts.len() >= 4 {
-                    unit = parts[3].trim_matches('"').to_string();
+                // 类型行：类型 "格式" "单位" ["说明"]
+                let tokens = Self::split_tokens(trimmed);
+                if tokens.len() >= 3 {
+                    unit = Self::quoted_text(tokens.get(2));
                 }
+                continue;
+            }
+
+            if trimmed.starts_with("COMPU_TAB_REF") {
+                // 引用别处的表块，这里没有表项
                 continue;
             }
 
@@ -1626,48 +1849,14 @@ impl A2lParser {
 
             if trimmed.starts_with("COMPU_TAB") {
                 let rest = trimmed.trim_start_matches("COMPU_TAB");
-                let pairs = Self::parse_intp_pairs_from_block(rest);
-                intp_pairs = pairs;
+                intp_pairs = Self::parse_intp_pairs_from_block(rest);
                 continue;
             }
-
-            // 名字另起一行的格式（本工具生成的写法）：首个非关键字行，第一个词是名字，引号内是描述
-            if name.is_empty() {
-                let parts: Vec<&str> = trimmed.split_whitespace().collect();
-                if !parts.is_empty() {
-                    name = parts[0].to_string();
-                    if let Some(start) = trimmed.find('"') {
-                        if let Some(end) = trimmed.rfind('"') {
-                            if end > start {
-                                description = trimmed[start + 1..end].to_string();
-                            }
-                        }
-                    }
-                }
-            }
         }
 
-        if name.is_empty() || name == "NO_COMPU_METHOD" {
-            return None;
+        if description.is_empty() && conversion_type == CompuMethodType::LINEAR {
+            description = format!("y = {} * x + {}", f, offset);
         }
-
-        let conversion_type = match conversion_type_str.as_str() {
-            "TAB_VERB" => CompuMethodType::TAB_VERB,
-            "TAB_INTP" => CompuMethodType::TAB_INTP,
-            "IDENTICAL" => CompuMethodType::IDENTICAL,
-            _ => CompuMethodType::LINEAR,
-        };
-
-        if description.is_empty() {
-            match conversion_type {
-                CompuMethodType::LINEAR => {
-                    description = format!("y = {} * x + {}", f, offset);
-                }
-                _ => {}
-            }
-        }
-
-        let _ = &mut full_block;
 
         Some(CompuMethod {
             name,
@@ -1681,7 +1870,6 @@ impl A2lParser {
             intp_pairs,
         })
     }
-
     fn parse_verb_pairs(rest: &str) -> Vec<TabVerbPair> {
         let mut pairs = Vec::new();
         let tokens: Vec<&str> = rest.split_whitespace().collect();
@@ -1815,72 +2003,189 @@ impl A2lParser {
         }
     }
 
+    /// 保存一条 COMPU_METHOD：
+    /// - 已存在的线性规则：只原地替换 F / OFFSET / 单位，其余写法原样保留
+    /// - 已存在的其他受支持规则：类型不变时整块重新生成，类型变了则拒绝
+    /// - 不存在：插到最后一个规则块之后
     pub fn save_compu_method(content: &str, method: &CompuMethod) -> Result<String> {
-        let block = Self::generate_compu_method_block_generic(method);
-        let begin_marker = format!("/begin COMPU_METHOD");
-        let end_marker = "/end COMPU_METHOD";
+        let Some((start, end)) = Self::find_compu_method_block(content, &method.name) else {
+            return Self::insert_compu_method_block(content, method);
+        };
 
-        let mut find_result: Option<(usize, usize)> = None;
-        let mut search_start = 0;
-        loop {
-            if let Some(begin_pos) = content[search_start..].find(begin_marker.as_str()) {
-                let abs_begin = search_start + begin_pos;
-                if let Some(rel_end) = content[abs_begin..].find(end_marker) {
-                    let abs_end = abs_begin + rel_end + end_marker.len();
-                    let block_text = &content[abs_begin..abs_end];
-                    let tokens: Vec<&str> = block_text.split_whitespace().collect();
-                    if tokens.len() >= 3 && tokens[2] == method.name {
-                        let line_start = content[..abs_begin].rfind('\n').map(|p| p + 1).unwrap_or(0);
-                        let line_end = content[abs_end..].find('\n').map(|p| abs_end + p + 1).unwrap_or(content.len());
-                        find_result = Some((line_start, line_end));
-                        break;
-                    }
-                    search_start = abs_end;
-                } else {
-                    break;
-                }
+        let existing = &content[start..end];
+        let block_lines: Vec<&str> = existing.lines().collect();
+        let existing_type = Self::compu_method_type_keyword(&block_lines);
+
+        if existing_type == "LINEAR" && method.conversion_type == CompuMethodType::LINEAR {
+            let patched = Self::patch_linear_compu_method(existing, method)?;
+            let mut result = String::with_capacity(content.len() + 16);
+            result.push_str(&content[..start]);
+            result.push_str(&patched);
+            result.push_str(&content[end..]);
+            return Ok(result);
+        }
+        if existing_type != method.conversion_type.to_string() {
+            let shown = if existing_type.is_empty() {
+                "未知"
             } else {
-                break;
-            }
+                existing_type.as_str()
+            };
+            return Err(anyhow::anyhow!(
+                "规则 {} 已存在，类型是 {}，不能改成 {}；请换一个名字新建",
+                method.name,
+                shown,
+                method.conversion_type
+            ));
         }
 
-        if let Some((start, end)) = find_result {
-            let mut result = String::new();
-            result.push_str(&content[..start]);
-            result.push_str(&block);
-            result.push_str(&content[end..]);
-            Ok(result)
-        } else {
-            let insert_pos = content
-                .rfind("/end COMPU_METHOD")
-                .or_else(|| content.find("/begin MEASUREMENT"))
-                .or_else(|| content.find("/begin CHARACTERISTIC"))
-                .or_else(|| content.rfind("/end MODULE"))
-                .unwrap_or(content.len());
+        let block = Self::generate_compu_method_block_generic(method);
+        let mut result = String::with_capacity(content.len() + block.len());
+        result.push_str(&content[..start]);
+        result.push_str(&block);
+        result.push_str(&content[end..]);
+        Ok(result)
+    }
 
-            let actual_insert_pos = {
-                let before = &content[..insert_pos];
-                if let Some(last_newline) = before.rfind('\n') {
-                    let line_start = last_newline + 1;
-                    let prefix = &content[line_start..insert_pos];
-                    if prefix.chars().all(|c| c.is_whitespace()) {
-                        line_start
-                    } else {
-                        insert_pos
-                    }
-                } else {
-                    0
-                }
-            };
+    /// 指定名字的规则块在全文中的范围（/begin 行行首到 /end 行行尾，含换行）；找不到为 None
+    fn find_compu_method_block(content: &str, name: &str) -> Option<(usize, usize)> {
+        let begin_marker = "/begin COMPU_METHOD";
+        let end_marker = "/end COMPU_METHOD";
 
-            let mut result = String::new();
-            result.push_str(&content[..actual_insert_pos]);
-            result.push_str(&block);
-            result.push_str(&content[actual_insert_pos..]);
-            Ok(result)
+        let mut search_start = 0;
+        loop {
+            let begin_pos = search_start + content[search_start..].find(begin_marker)?;
+            let end_pos = begin_pos + content[begin_pos..].find(end_marker)? + end_marker.len();
+            let tokens: Vec<&str> = content[begin_pos..end_pos].split_whitespace().collect();
+            if tokens.len() >= 3 && tokens[2] == name {
+                let line_start = content[..begin_pos].rfind('\n').map(|p| p + 1).unwrap_or(0);
+                let line_end = content[end_pos..]
+                    .find('\n')
+                    .map(|p| end_pos + p + 1)
+                    .unwrap_or(content.len());
+                return Some((line_start, line_end));
+            }
+            search_start = end_pos;
         }
     }
 
+    /// 把新规则插到最后一个 /end COMPU_METHOD 行之后；不能落在该行行首，否则会拼进上一个块内部
+    fn insert_compu_method_block(content: &str, method: &CompuMethod) -> Result<String> {
+        let block = Self::generate_compu_method_block_generic(method);
+
+        let (actual_insert_pos, leading) = match content.rfind("/end COMPU_METHOD") {
+            Some(pos) => {
+                let line_end = A2lGenerator::line_end_after_pos(content, pos);
+                // /end 后面没有换行（文件到此为止）时补一个，避免新块拼在同一行
+                let needs_newline = line_end == content.len() && !content.ends_with('\n');
+                (line_end, if needs_newline { "\n" } else { "" })
+            }
+            None => {
+                // 文件里还没有任何规则块：退回到首个变量块所在的整行之前
+                let insert_pos = content
+                    .find("/begin MEASUREMENT")
+                    .or_else(|| content.find("/begin CHARACTERISTIC"))
+                    .or_else(|| content.rfind("/end MODULE"))
+                    .unwrap_or(content.len());
+                let before = &content[..insert_pos];
+                match before.rfind('\n') {
+                    Some(last_newline) => {
+                        let line_start = last_newline + 1;
+                        if content[line_start..insert_pos].chars().all(|c| c.is_whitespace()) {
+                            (line_start, "")
+                        } else {
+                            (insert_pos, "")
+                        }
+                    }
+                    None => (0, ""),
+                }
+            }
+        };
+
+        let mut result = String::with_capacity(content.len() + block.len() + 1);
+        result.push_str(&content[..actual_insert_pos]);
+        result.push_str(leading);
+        result.push_str(&block);
+        result.push_str(&content[actual_insert_pos..]);
+        Ok(result)
+    }
+
+    /// 原地修改线性规则的 F / OFFSET / 单位：只动这三处，格式串、排版都不变。
+    /// 说明文字如果是自动生成的公式（y = f * x + o），跟着更新
+    fn patch_linear_compu_method(existing: &str, method: &CompuMethod) -> Result<String> {
+        let block_lines: Vec<&str> = existing.lines().collect();
+        let old = Self::parse_compu_method_block(&block_lines)
+            .context("修改线性规则失败：原规则块解析不了")?;
+        let old_formula = format!("y = {} * x + {}", old.f, old.offset);
+        let eol = if existing.contains("\r\n") {
+            "\r\n"
+        } else {
+            "\n"
+        };
+        // 名字所在的行：/begin 行上带名字，或名字另起一行（本工具生成的写法）
+        let name_line = block_lines
+            .iter()
+            .position(|l| Self::split_tokens(l).contains(&method.name))
+            .context("修改线性规则失败：规则块里找不到名字")?;
+
+        let mut out = String::with_capacity(existing.len() + 16);
+        for (idx, line) in block_lines.iter().enumerate() {
+            let trimmed = line.trim_start();
+            let indent = &line[..line.len() - trimmed.len()];
+            let mut patched = line.to_string();
+
+            if idx == name_line {
+                // 名字行：说明文字是自动生成的公式时跟着更新
+                if let Some(start) = line.find('"') {
+                    if let Some(len) = line[start + 1..].find('"') {
+                        if &line[start + 1..start + 1 + len] == old_formula {
+                            patched = format!(
+                                "{}\"y = {} * x + {}\"",
+                                &line[..start],
+                                method.f,
+                                method.offset
+                            );
+                        }
+                    }
+                }
+            } else if trimmed.starts_with("COEFFS") {
+                // COEFFS a b ... / COEFFS_LINEAR a b：只换前两个数
+                let mut tokens: Vec<String> =
+                    trimmed.split_whitespace().map(|t| t.to_string()).collect();
+                if tokens.len() >= 3 {
+                    tokens[1] = method.f.to_string();
+                    tokens[2] = method.offset.to_string();
+                    patched = format!("{}{}", indent, tokens.join(" "));
+                }
+            } else if trimmed.starts_with("LINEAR") {
+                // 类型行：LINEAR "格式" "单位" ["说明"]。只换单位；
+                // 说明位如果原来重复的是单位（本工具的写法），一并跟着换
+                let unit = format!("\"{}\"", method.unit);
+                let mut tokens = Self::split_tokens(trimmed);
+                if tokens.len() < 2 {
+                    tokens.push("\"\"".to_string());
+                }
+                if tokens.len() < 3 {
+                    tokens.push(unit);
+                } else {
+                    let duplicated = tokens
+                        .get(3)
+                        .map(|t| *t == format!("\"{}\"", old.unit))
+                        .unwrap_or(false);
+                    if duplicated {
+                        tokens[3] = unit.clone();
+                    }
+                    tokens[2] = unit;
+                }
+                patched = format!("{}{}", indent, tokens.join(" "));
+            }
+
+            out.push_str(&patched);
+            if idx + 1 < block_lines.len() || existing.ends_with('\n') {
+                out.push_str(eol);
+            }
+        }
+        Ok(out)
+    }
     pub fn delete_compu_method(content: &str, name: &str) -> Result<String> {
         let begin_marker = "/begin COMPU_METHOD";
         let end_marker = "/end COMPU_METHOD";
@@ -2262,6 +2567,50 @@ mod tests {
     }
 
     #[test]
+    fn saving_new_compu_method_inserts_after_last_block() {
+        // 新规则必须插在最后一个 /end COMPU_METHOD 之后；落在该行行首会拼进上一条规则的内部，
+        // 导致上一条规则（这里是文字表）读不出来
+        let content = r#"
+/begin PROJECT P ""
+  /begin MODULE M ""
+    /begin COMPU_METHOD CM_SCALE ""
+      LINEAR "%3.1" ""
+      COEFFS_LINEAR 0.5 0
+    /end COMPU_METHOD
+
+    /begin COMPU_METHOD CM_STATES "状态表"
+      TAB_VERB "%3.0" "" ""
+      COMPU_VTAB 0 "OFF" 1 "ON"
+    /end COMPU_METHOD
+
+    /begin MEASUREMENT StateA ""
+      UWORD CM_STATES 0 65535
+      ECU_ADDRESS 0x00000000
+    /end MEASUREMENT
+  /end MODULE
+/end PROJECT
+"#;
+
+        let saved = A2lParser::save_compu_method(
+            content,
+            &CompuMethod::linear("CM_TEMP", 0.1, -40.0, "degC"),
+        )
+        .unwrap();
+
+        // 原有两条规则都还能读出来，文字表的项数没丢
+        let methods = A2lParser::parse_compu_methods(&saved);
+        let names: Vec<&str> = methods.iter().map(|m| m.name.as_str()).collect();
+        assert_eq!(names, vec!["CM_SCALE", "CM_STATES", "CM_TEMP"]);
+        let states = methods.iter().find(|m| m.name == "CM_STATES").unwrap();
+        assert_eq!(states.verb_pairs.len(), 2);
+
+        // 文字表变量照旧识别为 TAB_VERB
+        let variables = A2lParser::parse_all_variables(&saved);
+        let state_a = variables.iter().find(|v| v.name == "StateA").unwrap();
+        assert_eq!(state_a.compu_type.as_deref(), Some("TAB_VERB"));
+    }
+
+    #[test]
     fn clearing_conversion_writes_no_compu_method() {
         let content = r#"
 /begin PROJECT P ""
@@ -2297,5 +2646,228 @@ mod tests {
 
         assert!(updated.contains("UWORD NO_COMPU_METHOD 0 65535"));
         assert!(!updated.contains("UWORD CM_F0_1_O0"));
+    }
+
+    #[test]
+    fn unsupported_compu_type_is_not_treated_as_linear() {
+        // 公式类规则不能当成 F=1 的线性规则：不进规则列表，引用它的变量带上类型关键字供前端保护
+        let content = r#"
+/begin PROJECT P ""
+  /begin MODULE M ""
+    /begin COMPU_METHOD NewFormula ""
+      FORM "%6.3" ""
+      /begin FORMULA
+        ""
+      /end FORMULA
+    /end COMPU_METHOD
+    /begin MEASUREMENT Calc ""
+      UWORD NewFormula 0 65535
+      ECU_ADDRESS 0x00000000
+    /end MEASUREMENT
+  /end MODULE
+/end PROJECT
+"#;
+
+        let parsed = A2lParser::parse_a2l(content);
+        assert!(parsed.compu_methods.is_empty());
+
+        let calc = parsed.variables.iter().find(|v| v.name == "Calc").unwrap();
+        assert_eq!(calc.compu_type.as_deref(), Some("FORM"));
+        assert_eq!((calc.f, calc.offset), (None, None));
+    }
+
+    #[test]
+    fn linear_unit_is_read_from_unit_position() {
+        // 类型行是：LINEAR "格式" "单位"；只带格式和单位两个参数的写法也要读出单位
+        let content = r#"
+/begin PROJECT P ""
+  /begin MODULE M ""
+    /begin COMPU_METHOD Rpm ""
+      LINEAR "%3.1" "rpm"
+      COEFFS_LINEAR 0.25 0
+    /end COMPU_METHOD
+    /begin MEASUREMENT EngSpeed ""
+      UWORD Rpm 0 65535
+      ECU_ADDRESS 0x00000000
+    /end MEASUREMENT
+  /end MODULE
+/end PROJECT
+"#;
+
+        let rpm = A2lParser::parse_compu_methods(content).remove(0);
+        assert_eq!((rpm.unit.as_str(), rpm.f, rpm.offset), ("rpm", 0.25, 0.0));
+        let speed = A2lParser::parse_all_variables(content).remove(0);
+        assert_eq!(speed.unit.as_deref(), Some("rpm"));
+    }
+
+    #[test]
+    fn referenced_text_table_reports_real_pair_count() {
+        // 文字表写在别处的表块里（COMPU_TAB_REF），项数要到表块里数
+        let content = r#"
+/begin PROJECT P ""
+  /begin MODULE M ""
+    /begin COMPU_METHOD State.Table ""
+      TAB_VERB "%6.3" ""
+      COMPU_TAB_REF State.TABLE
+    /end COMPU_METHOD
+    /begin COMPU_VTAB State.TABLE "" TAB_VERB 2
+      0 "Off"
+      1 "On"
+      DEFAULT_VALUE ""
+    /end COMPU_VTAB
+    /begin MEASUREMENT StateA ""
+      UBYTE State.Table 0 2
+      ECU_ADDRESS 0x00000000
+    /end MEASUREMENT
+  /end MODULE
+/end PROJECT
+"#;
+
+        let parsed = A2lParser::parse_a2l(content);
+        // 表项不在规则块里：规则自己数出来是 0，解析结果里带着表块的真实项数
+        assert_eq!(parsed.compu_methods[0].verb_pairs.len(), 0);
+        assert_eq!(parsed.tab_ref_pairs.get("State.Table"), Some(&2));
+
+        let state_a = parsed.variables.iter().find(|v| v.name == "StateA").unwrap();
+        assert_eq!(state_a.compu_type.as_deref(), Some("TAB_VERB"));
+        assert_eq!(state_a.compu_pair_count, Some(2));
+    }
+
+    #[test]
+    fn editing_linear_rule_only_touches_coeffs_and_unit() {
+        // 改线性规则只换 F / OFFSET / 单位：原有写法（单行 COEFFS_LINEAR、格式串、空说明）保持不变
+        let content = r#"
+/begin MODULE M ""
+    /begin COMPU_METHOD Acc ""
+      LINEAR "%3.1" ""
+      COEFFS_LINEAR 0.0625 0
+    /end COMPU_METHOD
+
+    /begin MEASUREMENT AccX ""
+      SWORD Acc 0 32767
+    /end MEASUREMENT
+/end MODULE
+"#;
+
+        let saved = A2lParser::save_compu_method(
+            content,
+            &CompuMethod::linear("Acc", 0.5, 40.0, "kPa"),
+        )
+        .unwrap();
+
+        let expected = r#"
+/begin MODULE M ""
+    /begin COMPU_METHOD Acc ""
+      LINEAR "%3.1" "kPa"
+      COEFFS_LINEAR 0.5 40
+    /end COMPU_METHOD
+
+    /begin MEASUREMENT AccX ""
+      SWORD Acc 0 32767
+    /end MEASUREMENT
+/end MODULE
+"#;
+        assert_eq!(saved, expected);
+    }
+
+    #[test]
+    fn editing_tool_made_rule_updates_its_formula_description() {
+        // 本工具生成的规则：说明是自动公式，单位在说明位重复了一次，改系数时两处都要跟着变
+        let content = r#"
+/begin MODULE M ""
+    /begin COMPU_METHOD
+      Temp_C "y = 0.1 * x + -40"
+      LINEAR "%10.4" "degC" "degC"
+      COEFFS 0.1 -40 0.0 0.0 0.0 0.0
+    /end COMPU_METHOD
+/end MODULE
+"#;
+
+        let saved = A2lParser::save_compu_method(
+            content,
+            &CompuMethod::linear("Temp_C", 0.2, -50.0, "K"),
+        )
+        .unwrap();
+
+        assert!(saved.contains("Temp_C \"y = 0.2 * x + -50\""));
+        assert!(saved.contains("LINEAR \"%10.4\" \"K\" \"K\""));
+        assert!(saved.contains("COEFFS 0.2 -50 0.0 0.0 0.0 0.0"));
+    }
+
+    #[test]
+    fn saving_rule_over_different_type_is_rejected() {
+        // 已有同名规则但类型不同：不许覆盖，否则会把原来的规则改坏
+        let content = r#"
+/begin MODULE M ""
+    /begin COMPU_METHOD CM_STATES ""
+      TAB_VERB "%3.0" "" ""
+      COMPU_VTAB 0 "OFF" 1 "ON"
+    /end COMPU_METHOD
+    /begin COMPU_METHOD Formula ""
+      FORM "%6.3" ""
+    /end COMPU_METHOD
+/end MODULE
+"#;
+
+        let error = A2lParser::save_compu_method(
+            content,
+            &CompuMethod::linear("CM_STATES", 0.1, 0.0, ""),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("不能改成 LINEAR"), "{error}");
+
+        let error = A2lParser::save_compu_method(
+            content,
+            &CompuMethod::linear("Formula", 0.1, 0.0, ""),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("类型是 FORM"), "{error}");
+    }
+
+    #[test]
+    fn batch_modify_updates_every_variable_in_one_pass() {
+        // 一批变量同一次保存：全部改到，没选中的原样保留
+        let content = r#"
+/begin PROJECT P ""
+  /begin MODULE M ""
+    /begin MEASUREMENT A ""
+      UWORD NO_COMPU_METHOD 0 65535
+      ECU_ADDRESS 0x00000000
+    /end MEASUREMENT
+    /begin MEASUREMENT B ""
+      UWORD NO_COMPU_METHOD 0 65535
+      ECU_ADDRESS 0x00000002
+    /end MEASUREMENT
+    /begin MEASUREMENT C ""
+      UWORD NO_COMPU_METHOD 0 65535
+      ECU_ADDRESS 0x00000004
+    /end MEASUREMENT
+    /begin MEASUREMENT Keep ""
+      UWORD NO_COMPU_METHOD 0 65535
+      ECU_ADDRESS 0x00000006
+    /end MEASUREMENT
+  /end MODULE
+/end PROJECT
+"#;
+
+        let edits = vec![
+            linear_edit("A", 0.1, -40.0, Some("degC")),
+            linear_edit("B", 0.1, -40.0, Some("degC")),
+            linear_edit("C", 0.1, -40.0, Some("degC")),
+        ];
+        let (updated, result) =
+            A2lGenerator::apply_changes(content, &edits, Endianness::Little).unwrap();
+
+        assert_eq!(result.modified, 3);
+        assert_eq!(
+            updated
+                .matches("UWORD CM_F0_1_N40_degC 0 65535")
+                .count(),
+            3
+        );
+        assert!(updated.contains("UWORD NO_COMPU_METHOD 0 65535\n      ECU_ADDRESS 0x00000006"));
+        assert!(updated.contains("ECU_ADDRESS 0x00000004"));
     }
 }

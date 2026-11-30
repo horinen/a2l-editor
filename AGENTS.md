@@ -93,6 +93,9 @@ Tauri 命令定义在 `src-tauri/src/commands.rs`，前端调用在 `src-ui/src/
 - **测试** 全部是 Rust 单元测试（`#[cfg(test)]` 模块），前端无测试框架
 - **CLI binary name** 是 `a2l-cli`，不是 `a2l_editor`。运行方式：`cargo run --bin a2l-cli`
 - **`src-tauri/src/main.rs`** 是 Tauri 应用入口的实体文件，不要改成符号链接：Windows 上 `core.symlinks=false` 时检出后会变成只含路径的纯文本，编译报 `expected item`
+- **线性系数设置**的前端在 `src-ui/src/lib/conversionRules.ts`（规则列表、校验、批量动作）和 `A2lEditor.svelte`，只支持 LINEAR。不支持的 COMPU_METHOD 类型（FORM / RAT_FUNC 等）由解析器记到变量的 `compu_type`，前端据此只读保护，不要当成 LINEAR
+- **批量改变量**走 `A2lGenerator::modify_variables` 一次扫描；逐个调用 `modify_variable` 在大文件上极慢（56MB 文件 300 个变量约 186 秒）
+- **`CompuMethodPanel.svelte`** 没有入口，是未启用的旧面板；转换规则的日常操作走 `A2lEditor.svelte`
 - `src-ui/vite.test.config.ts` 用于 tauri-driver 测试时 mock Tauri API，非日常开发使用
 
 ## Tauri 命令参考
@@ -110,8 +113,13 @@ Tauri 命令定义在 `src-tauri/src/commands.rs`，前端调用在 `src-ui/src/
 | `search_a2l_variables` | 搜索 A2L 变量 |
 | `export_entries` | 导出条目到 A2L |
 | `delete_variables` | 删除 A2L 变量 |
-| `save_a2l_changes` | 保存 A2L 编辑 |
+| `save_a2l_changes` | 保存 A2L 编辑（修改和删除各一次扫描处理一批） |
 | `set_endianness` | 设置字节序 |
+| `list_compu_methods` | 列出转换规则（读缓存，加载和保存后随变量一起刷新） |
+| `get_compu_method` | 获取单条转换规则 |
+| `save_compu_method_cmd` | 新建规则；修改已有线性规则时只原地替换 F/OFFSET/单位 |
+| `delete_compu_method_cmd` | 删除转换规则 |
+| `preview_compu_method_cmd` | 转换预览 |
 
 ## CI
 

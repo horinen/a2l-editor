@@ -21,7 +21,8 @@ export interface A2lVariable {
   f: number | null;
   offset: number | null;
   unit: string | null;
-  /** 引用的 COMPU_METHOD 转换类型（LINEAR / TAB_VERB / TAB_INTP / IDENTICAL），无转换为 null */
+  /** 引用的 COMPU_METHOD 转换类型（LINEAR / TAB_VERB / TAB_INTP / IDENTICAL），无转换为 null。
+   *  软件不支持的类型（FORM 等）给出类型关键字，这类变量的转换只能看不能改 */
   compu_type: string | null;
   /** 文字表/插值表项数，仅 TAB_* 类型有值 */
   compu_pair_count: number | null;
@@ -140,6 +141,9 @@ export interface CompuMethodSummary {
   conversion_type: CompuMethodType;
   summary: string;
   unit: string;
+  /** 仅线性规则有值 */
+  f: number | null;
+  offset: number | null;
   ref_count: number;
 }
 
