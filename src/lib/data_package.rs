@@ -7,8 +7,12 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, SystemTime};
 
+/// 数据包文件的引用，只记录路径，自身不持有数据库连接。
+///
+/// 每个操作都在方法内部临时打开连接、用完即关，因此操作之间不占用
+/// `.a2ldata` 文件：Windows 上长期持有连接会使文件无法被删除或覆盖，
+/// 导致构建系统清理输出目录时失败。
 pub struct DataPackage {
-    db: Connection,
     path: PathBuf,
     lock_path: Option<PathBuf>,
 }
@@ -124,58 +128,30 @@ impl DataPackage {
 
     pub fn open(elf_path: &Path) -> Result<Self> {
         let package_path = Self::get_package_path(elf_path);
-        let package = Self::open_path(&package_path)?;
 
+        let meta = Self::with_read_only(&package_path, |db| {
+            Self::validate_parser_version(db)?;
+            Self::query_meta(db)
+        })?;
         // 校验 ELF 修改时间与数据包记录是否一致
-        let meta = package.get_meta()?;
         if elf_mtime(elf_path)? != meta.elf_mtime {
             bail!("ELF 已修改，与数据包不匹配，请重新生成缓存");
         }
 
-        Ok(package)
+        Ok(Self {
+            path: package_path,
+            lock_path: None,
+        })
     }
 
+    /// 打开已有数据包：只读校验解析器版本，不建表、不创建文件。
     pub fn open_path(path: &Path) -> Result<Self> {
-        let db = Connection::open(path).context("无法打开数据包")?;
+        Self::with_read_only(path, Self::validate_parser_version)?;
 
-        db.execute_batch(
-            r#"
-            CREATE TABLE IF NOT EXISTS meta (
-                id INTEGER PRIMARY KEY CHECK (id = 1),
-                file_name TEXT,
-                elf_path TEXT,
-                entry_count INTEGER DEFAULT 0,
-                created_at INTEGER,
-                parser_version TEXT NOT NULL,
-                elf_mtime INTEGER
-            );
-            
-            CREATE TABLE IF NOT EXISTS a2l_entries (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                full_name TEXT NOT NULL,
-                address INTEGER NOT NULL,
-                size INTEGER NOT NULL,
-                a2l_type TEXT NOT NULL,
-                type_name TEXT NOT NULL,
-                bit_offset INTEGER,
-                bit_size INTEGER,
-                array_index TEXT,
-                symbol_link_name TEXT,
-                symbol_link_offset INTEGER
-            );
-            
-            CREATE INDEX IF NOT EXISTS idx_a2l_entries_name ON a2l_entries(full_name);
-            "#,
-        )
-        .context("无法创建数据包表")?;
-
-        let package = Self {
-            db,
+        Ok(Self {
             path: path.to_path_buf(),
             lock_path: None,
-        };
-        package.validate_parser_version()?;
-        Ok(package)
+        })
     }
 
     pub fn create(elf_path: &Path) -> Result<Self> {
@@ -235,7 +211,6 @@ impl DataPackage {
         )?;
 
         Ok(Self {
-            db,
             path: package_path,
             lock_path: Some(lock_path),
         })
@@ -297,7 +272,6 @@ impl DataPackage {
         )?;
 
         Ok(Self {
-            db,
             path: path.to_path_buf(),
             lock_path: Some(lock_path),
         })
@@ -346,9 +320,27 @@ impl DataPackage {
         }
     }
 
-    fn validate_parser_version(&self) -> Result<()> {
-        let version: String = self
-            .db
+    /// 以只读方式临时打开数据库执行 `f`，返回前关闭连接（不建表、不写文件）
+    fn with_read_only<T>(path: &Path, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+        let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .context("无法打开数据包")?;
+        f(&db)
+    }
+
+    fn validate_parser_version(db: &Connection) -> Result<()> {
+        // meta 表不存在（非数据包文件或空数据库）时不是"版本过旧"
+        let has_meta: bool = db
+            .query_row(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'",
+                [],
+                |_| Ok(true),
+            )
+            .unwrap_or(false);
+        if !has_meta {
+            bail!("不是有效的数据包文件");
+        }
+
+        let version: String = db
             .query_row("SELECT parser_version FROM meta WHERE id = 1", [], |row| {
                 row.get(0)
             })
@@ -366,8 +358,11 @@ impl DataPackage {
     }
 
     pub fn get_meta(&self) -> Result<PackageMeta> {
-        let meta = self
-            .db
+        Self::with_read_only(&self.path, Self::query_meta)
+    }
+
+    fn query_meta(db: &Connection) -> Result<PackageMeta> {
+        let meta = db
             .query_row(
                 "SELECT file_name, elf_path, entry_count, created_at, parser_version, elf_mtime FROM meta WHERE id = 1",
                 [],
@@ -390,7 +385,8 @@ impl DataPackage {
     pub fn save_entries(&mut self, store: &A2lEntryStore) -> Result<()> {
         let entry_count = store.len();
 
-        let tx = self.db.transaction().context("无法开始事务")?;
+        let mut db = Connection::open(&self.path).context("无法打开数据包")?;
+        let tx = db.transaction().context("无法开始事务")?;
 
         tx.execute("DELETE FROM a2l_entries", [])
             .context("无法清除旧条目")?;
@@ -433,13 +429,28 @@ impl DataPackage {
         )?;
 
         tx.commit().context("无法提交事务")?;
+        // 先关闭连接再释放生成锁，否则 Windows 上等待锁的进程无法替换数据包文件
+        drop(db);
         self.release_create_lock();
 
         Ok(())
     }
 
+    /// 用同一次只读连接读出元信息与全部条目，读完即关
+    pub fn load_all(&self) -> Result<(PackageMeta, A2lEntryStore)> {
+        Self::with_read_only(&self.path, |db| {
+            let meta = Self::query_meta(db)?;
+            let entries = Self::query_entries(db)?;
+            Ok((meta, entries))
+        })
+    }
+
     pub fn load_entries(&self) -> Result<A2lEntryStore> {
-        let mut stmt = self.db.prepare(
+        Self::with_read_only(&self.path, Self::query_entries)
+    }
+
+    fn query_entries(db: &Connection) -> Result<A2lEntryStore> {
+        let mut stmt = db.prepare(
             "SELECT full_name, address, size, a2l_type, type_name, bit_offset, bit_size, array_index, symbol_link_name, symbol_link_offset 
              FROM a2l_entries ORDER BY full_name"
         ).context("无法准备查询")?;
@@ -488,14 +499,9 @@ impl DataPackage {
     }
 
     pub fn entry_count(&self) -> Result<usize> {
-        let count: i64 = self
-            .db
-            .query_row("SELECT entry_count FROM meta WHERE id = 1", [], |row| {
-                row.get(0)
-            })
-            .unwrap_or(0);
+        let count = self.get_meta().map(|meta| meta.entry_count).unwrap_or(0);
 
-        Ok(count as usize)
+        Ok(count)
     }
 }
 
@@ -752,5 +758,66 @@ mod tests {
         assert_eq!(probe.elf_path.as_deref(), Some("sample.elf"));
 
         let _ = fs::remove_file(db_path);
+    }
+
+    #[test]
+    fn open_path_ignores_foreign_files() {
+        // 垃圾字节文件：不是数据包，也不应被误报为"版本过旧"
+        let garbage = temp_path("open-garbage.a2ldata");
+        fs::write(&garbage, b"not a sqlite file").unwrap();
+        let err = match DataPackage::open_path(&garbage) {
+            Ok(_) => panic!("垃圾文件不应被打开"),
+            Err(err) => err.to_string(),
+        };
+        assert!(err.contains("不是有效的数据包文件"));
+        let _ = fs::remove_file(garbage);
+
+        // 不存在的路径：只读打开，不创建新文件
+        let missing = temp_path("open-missing.a2ldata");
+        assert!(DataPackage::open_path(&missing).is_err());
+        assert!(!missing.exists());
+    }
+
+    /// 通过 /proc/self/fd 检查当前进程是否仍持有某文件的句柄
+    #[cfg(target_os = "linux")]
+    fn is_file_open(path: &Path) -> bool {
+        let target = fs::canonicalize(path).unwrap();
+        fs::read_dir("/proc/self/fd")
+            .map(|fds| {
+                fds.filter_map(|fd| fd.ok())
+                    .filter_map(|fd| fs::read_link(fd.path()).ok())
+                    .any(|link| link == target)
+            })
+            .unwrap_or(false)
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn operations_release_package_file_handle() {
+        let elf_path = temp_elf("no-open-handle");
+        let db_path = elf_path.with_extension("elf.a2ldata");
+
+        // 生成路径：写入并提交后不应残留句柄
+        let mut package = DataPackage::create_at(&db_path, &elf_path).unwrap();
+        package.save_entries(&A2lEntryStore::new()).unwrap();
+        assert!(!is_file_open(&db_path));
+        drop(package);
+
+        // 自检：持有句柄时必须能检测到
+        let probe = fs::File::open(&db_path).unwrap();
+        assert!(is_file_open(&db_path));
+        drop(probe);
+
+        // 读取路径：各方法返回后不应残留句柄
+        let package = DataPackage::open_path(&db_path).unwrap();
+        let _ = package.get_meta().unwrap();
+        let _ = package.load_entries().unwrap();
+        let _ = package.load_all().unwrap();
+        let _ = package.entry_count().unwrap();
+        assert!(!is_file_open(&db_path));
+        drop(package);
+
+        let _ = fs::remove_file(db_path);
+        let _ = fs::remove_file(elf_path);
     }
 }

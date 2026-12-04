@@ -92,7 +92,6 @@ fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
 #[derive(Default)]
 pub struct AppState {
     pub store: Option<A2lEntryStore>,
-    pub data_package: Option<DataPackage>,
     pub elf_path: Option<PathBuf>,
     pub a2l_path: Option<PathBuf>,
     pub a2l_names: HashSet<String>,
@@ -279,16 +278,12 @@ fn load_from_package_internal(
             return Err(format!("无法打开数据包: {}", e));
         }
     };
-    let meta = pkg
-        .get_meta()
-        .map_err(|e| format!("无法读取元信息: {}", e))?;
-    let store = pkg
-        .load_entries()
-        .map_err(|e| format!("无法加载条目: {}", e))?;
+    let (meta, store) = pkg
+        .load_all()
+        .map_err(|e| format!("无法加载数据包: {}", e))?;
     let entry_count = store.len();
 
     state.store = Some(store);
-    state.data_package = Some(pkg);
 
     Ok(LoadResult::Ok {
         meta: PackageMetaInfo::from(meta),
@@ -311,18 +306,13 @@ pub fn load_package(path: String, state: State<Mutex<AppState>>) -> Result<LoadR
             return Err(format!("无法打开数据包: {}", e));
         }
     };
-    let meta = pkg
-        .get_meta()
-        .map_err(|e| format!("无法读取元信息: {}", e))?;
-    state.elf_path = meta.elf_path.as_ref().map(|p| PathBuf::from(p));
-
-    let store = pkg
-        .load_entries()
-        .map_err(|e| format!("无法加载条目: {}", e))?;
+    let (meta, store) = pkg
+        .load_all()
+        .map_err(|e| format!("无法加载数据包: {}", e))?;
     let entry_count = store.len();
 
+    state.elf_path = meta.elf_path.as_ref().map(|p| PathBuf::from(p));
     state.store = Some(store);
-    state.data_package = Some(pkg);
 
     Ok(LoadResult::Ok {
         meta: PackageMetaInfo::from(meta),
@@ -336,10 +326,9 @@ pub fn generate_package(
     output_path: Option<String>,
     state: State<Mutex<AppState>>,
 ) -> Result<PackageMetaInfo, String> {
-    // 先释放旧数据包的文件句柄，否则 Windows 上无法删除旧包文件
+    // 生成前先清空旧条目（生成失败时也不再提供过期数据），解析期间不占用状态锁
     {
         let mut state = state.lock().map_err(|e| e.to_string())?;
-        state.data_package = None;
         state.store = None;
     }
 
@@ -362,7 +351,6 @@ pub fn generate_package(
 
     let mut state = state.lock().map_err(|e| e.to_string())?;
     state.store = Some(store);
-    state.data_package = Some(pkg);
     state.elf_path = Some(elf);
 
     Ok(PackageMetaInfo::from(meta))
