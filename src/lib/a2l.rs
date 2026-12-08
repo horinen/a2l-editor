@@ -26,6 +26,8 @@ pub struct VariableChanges {
     pub data_type: Option<String>,
     pub var_type: Option<String>,
     pub bit_mask: Option<String>,
+    /// 设成哪种字节序：在变量块里写入或替换 BYTE_ORDER。只改这里时其他内容一律不动
+    pub byte_order: Option<Endianness>,
     pub compu_method: Option<String>,
     pub f: Option<f64>,
     pub offset: Option<f64>,
@@ -70,6 +72,8 @@ pub struct ParsedA2l {
     pub compu_methods: Vec<CompuMethod>,
     /// 引用式文字表/插值表的真实项数：规则名 → 项数
     pub tab_ref_pairs: HashMap<String, usize>,
+    /// A2L 模块级声明的默认字节序（MOD_COMMON 里的 BYTE_ORDER）；没声明为 None
+    pub byte_order_default: Option<Endianness>,
 }
 
 /// 一次扫描全部 COMPU_METHOD 得到的规则信息
@@ -198,6 +202,8 @@ pub struct A2lVariable {
     pub compu_type: Option<String>,
     /// 文字表/插值表的项数，仅 TAB_* 类型有值
     pub compu_pair_count: Option<usize>,
+    /// 变量块里显式写的 BYTE_ORDER；没写或认不出为 None，生效值随 A2L 的模块级默认
+    pub byte_order: Option<Endianness>,
 }
 
 impl A2lGenerator {
@@ -331,6 +337,10 @@ impl A2lGenerator {
         output.push_str(&format!("      ECU_ADDRESS 0x{:08X}\n", entry.address));
         output.push_str("      ECU_ADDRESS_EXTENSION 0x0\n");
         output.push_str(&format!("      FORMAT \"{}\"\n", format_str));
+        output.push_str(&format!(
+            "      BYTE_ORDER {}\n",
+            endianness.byte_order_keyword()
+        ));
         if entry.is_bitfield() && entry.symbol_link_name.is_some() {
             let sym_name = entry.symbol_link_name.as_ref().unwrap();
             let sym_offset = entry.symbol_link_offset.unwrap_or(0);
@@ -373,6 +383,10 @@ impl A2lGenerator {
         output.push_str(&format!(
             "      VALUE 0x{:08X} {} 0 {} {} {}\n",
             entry.address, record_layout, compu, min_val, max_val
+        ));
+        output.push_str(&format!(
+            "      BYTE_ORDER {}\n",
+            endianness.byte_order_keyword()
         ));
 
         if entry.is_bitfield() {
@@ -909,6 +923,7 @@ impl A2lGenerator {
         let new_bit_mask = changes.bit_mask.as_deref().unwrap_or("");
         let new_compu_method = changes.compu_method.as_deref().unwrap_or("");
         let new_symbol_link = changes.symbol_link.as_deref().unwrap_or("");
+        let new_byte_order = changes.byte_order;
 
         let mut original_name = String::new();
         let mut original_address = String::new();
@@ -918,6 +933,7 @@ impl A2lGenerator {
         let mut has_bit_mask = false;
         let mut bit_mask_indent = 0;
         let mut ecu_address_indent = 0;
+        let mut has_byte_order = false;
 
         let a2l_types = [
             "UBYTE",
@@ -959,6 +975,9 @@ impl A2lGenerator {
             if trimmed.starts_with("BIT_MASK") {
                 has_bit_mask = true;
                 bit_mask_indent = indent;
+            }
+            if trimmed.starts_with("BYTE_ORDER") {
+                has_byte_order = true;
             }
             if trimmed.starts_with("SYMBOL_LINK") {
                 let parts: Vec<&str> = trimmed.split_whitespace().collect();
@@ -1019,11 +1038,32 @@ impl A2lGenerator {
         ))?;
         let bit_mask_re = Regex::new(r"^(\s*BIT_MASK\s+)(0x[0-9a-fA-F]+)")?;
         let symbol_link_re = Regex::new(r#"^(\s*SYMBOL_LINK\s+")([^"]+)("\s+\d+\s*)$"#)?;
+        let byte_order_re = Regex::new(r"^(\s*BYTE_ORDER\s+)(\S+)")?;
 
         let mut result = String::new();
         let mut bit_mask_inserted = false;
 
-        for line in block_lines {
+        // BYTE_ORDER：已有的行只换值；没有的行按标准里可选关键字的先后插入
+        let byte_order_line = new_byte_order.map(|e| {
+            let indent = block_lines
+                .get(1)
+                .map(|line| Self::line_indent(line))
+                .unwrap_or(4);
+            format!(
+                "{}BYTE_ORDER {}\n",
+                " ".repeat(indent),
+                e.byte_order_keyword()
+            )
+        });
+        let byte_order_insert_at = Self::byte_order_insert_index(block_lines);
+
+        for (idx, line) in block_lines.iter().enumerate() {
+            if let Some(new_line) = &byte_order_line {
+                if !has_byte_order && byte_order_insert_at == idx {
+                    result.push_str(new_line);
+                }
+            }
+
             if !new_name.is_empty() {
                 if let Some(caps) = begin_re.captures(line) {
                     let mut modified_line = format!("{}{}", &caps[1], final_name);
@@ -1103,6 +1143,19 @@ impl A2lGenerator {
                 }
             }
 
+            if let Some(e) = new_byte_order {
+                if has_byte_order {
+                    if let Some(caps) = byte_order_re.captures(line) {
+                        result.push_str(&format!(
+                            "{}{}\n",
+                            &caps[1],
+                            e.byte_order_keyword()
+                        ));
+                        continue;
+                    }
+                }
+            }
+
             if !new_symbol_link.is_empty() || !new_name.is_empty() {
                 if let Some(caps) = symbol_link_re.captures(line) {
                     result.push_str(&format!(
@@ -1130,7 +1183,72 @@ impl A2lGenerator {
             ));
         }
 
+        // 块里找不到 /end 行时插入位置落在块外，补在最后
+        if let Some(new_line) = &byte_order_line {
+            if !has_byte_order && byte_order_insert_at >= block_lines.len() {
+                result.push_str(new_line);
+            }
+        }
+
         Ok(result)
+    }
+
+    fn line_indent(line: &str) -> usize {
+        line.len() - line.trim_start().len()
+    }
+
+    /// BYTE_ORDER 该插在变量块的哪一行（下标）：按标准里可选关键字的先后，
+    /// 排在它前面的关键字（FORMAT 等）之后；一个都没有时排到后面的关键字（BIT_MASK 等）之前；
+    /// 再没有就紧挨 /end 之前
+    fn byte_order_insert_index(block_lines: &[&str]) -> usize {
+        const BEFORE: &[&str] = &[
+            "VALUE",
+            "DESCRIPTION",
+            "ECU_ADDRESS",
+            "ECU_ADDRESS_EXTENSION",
+            "FORMAT",
+            "ADDRESS_TYPE",
+        ];
+        const AFTER: &[&str] = &[
+            "REF_MEMORY_SEGMENT",
+            "BIT_MASK",
+            "DISPLAY_IDENTIFIER",
+            "RECORD_LAYOUT",
+            "MAX_DIFF",
+            "DEPOSIT",
+            "FUNCTION_LIST",
+            "SYMBOL_LINK",
+            "IF_DATA",
+        ];
+        // 子块（如 IF_DATA）看 /begin 后面的名字
+        fn keyword(line: &str) -> &str {
+            let mut tokens = line.split_whitespace();
+            match tokens.next() {
+                Some("/begin") => tokens.next().unwrap_or(""),
+                first => first.unwrap_or(""),
+            }
+        }
+
+        // 只看 /begin 行和 /end 行之间的内容
+        let body = block_lines.get(1..).unwrap_or(&[]);
+        let body = match body.last() {
+            Some(last) if last.trim_start().starts_with("/end") => &body[..body.len() - 1],
+            _ => body,
+        };
+
+        if let Some(i) = body
+            .iter()
+            .rposition(|line| BEFORE.contains(&keyword(line)))
+        {
+            return 1 + i + 1;
+        }
+        if let Some(i) = body
+            .iter()
+            .position(|line| AFTER.contains(&keyword(line)))
+        {
+            return 1 + i;
+        }
+        1 + body.len()
     }
 
     pub fn apply_changes(
@@ -1339,7 +1457,35 @@ impl A2lParser {
             variables,
             compu_methods: scan.methods,
             tab_ref_pairs: scan.tab_ref_pairs,
+            byte_order_default: Self::parse_byte_order_default(content),
         }
+    }
+
+    /// A2L 模块级声明的默认字节序：MOD_COMMON 里的 BYTE_ORDER；没声明或认不出为 None。
+    /// 多个模块时取第一个声明了的
+    fn parse_byte_order_default(content: &str) -> Option<Endianness> {
+        let mut in_mod_common = false;
+        for line in content.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with("/begin MOD_COMMON") {
+                in_mod_common = true;
+                continue;
+            }
+            if trimmed.starts_with("/end MOD_COMMON") {
+                in_mod_common = false;
+                continue;
+            }
+            if !in_mod_common {
+                continue;
+            }
+            let mut tokens = trimmed.split_whitespace();
+            if tokens.next() == Some("BYTE_ORDER") {
+                if let Some(endianness) = tokens.next().and_then(Endianness::from_byte_order_keyword) {
+                    return Some(endianness);
+                }
+            }
+        }
+        None
     }
 
     /// 根据文件中实际定义的 COMPU_METHOD 块补充转换类型、系数与单位，
@@ -1454,6 +1600,7 @@ impl A2lParser {
         let mut bit_mask = None;
         let mut compu_method = None;
         let mut symbol_link = None;
+        let mut byte_order = None;
         let mut found_first_name = false;
 
         let a2l_types = [
@@ -1555,6 +1702,12 @@ impl A2lParser {
                 }
             }
 
+            if let Some(order_pos) = parts.iter().position(|&x| x == "BYTE_ORDER") {
+                if let Some(keyword) = parts.get(order_pos + 1) {
+                    byte_order = Endianness::from_byte_order_keyword(keyword);
+                }
+            }
+
             if let Some(link_pos) = parts.iter().position(|&x| x == "SYMBOL_LINK") {
                 if link_pos + 1 < parts.len() {
                     symbol_link = Some(parts[link_pos + 1].trim_matches('"').to_string());
@@ -1585,6 +1738,7 @@ impl A2lParser {
             unit,
             compu_type: None,
             compu_pair_count: None,
+            byte_order,
         }
     }
 
@@ -2361,6 +2515,7 @@ mod tests {
                 data_type: None,
                 var_type: None,
                 bit_mask: None,
+                byte_order: None,
                 compu_method: None,
                 f: None,
                 offset: None,
@@ -2439,6 +2594,7 @@ mod tests {
                 data_type: None,
                 var_type: None,
                 bit_mask: None,
+                byte_order: None,
                 compu_method: None,
                 f: Some(f),
                 offset: Some(offset),
@@ -2632,6 +2788,7 @@ mod tests {
                 data_type: None,
                 var_type: None,
                 bit_mask: None,
+                byte_order: None,
                 compu_method: Some("NO_COMPU_METHOD".to_string()),
                 f: None,
                 offset: None,
@@ -2869,5 +3026,261 @@ mod tests {
         );
         assert!(updated.contains("UWORD NO_COMPU_METHOD 0 65535\n      ECU_ADDRESS 0x00000006"));
         assert!(updated.contains("ECU_ADDRESS 0x00000004"));
+    }
+
+    /// 只改字节序的修改：别的字段都不动
+    fn byte_order_edit(name: &str, endianness: Endianness) -> VariableEdit {
+        VariableEdit {
+            action: "modify".to_string(),
+            original_name: name.to_string(),
+            changes: Some(VariableChanges {
+                name: None,
+                address: None,
+                data_type: None,
+                var_type: None,
+                bit_mask: None,
+                byte_order: Some(endianness),
+                compu_method: None,
+                f: None,
+                offset: None,
+                unit: None,
+                symbol_link: None,
+            }),
+            entry: None,
+            export_mode: None,
+        }
+    }
+
+    #[test]
+    fn parses_byte_order_per_variable_and_module_default() {
+        // 变量块里的 BYTE_ORDER 新旧拼写都认；没写的为 None，生效值看 MOD_COMMON 的默认
+        let content = r#"
+/begin MODULE M ""
+  /begin MOD_COMMON
+    DEPOSIT ABSOLUTE
+    BYTE_ORDER MSB_LAST
+  /end MOD_COMMON
+  /begin MEASUREMENT BigWord ""
+    UWORD NO_COMPU_METHOD 0 0 0 65535
+    BYTE_ORDER MSB_FIRST
+    ECU_ADDRESS 0x00000000
+  /end MEASUREMENT
+  /begin MEASUREMENT NewSpelling ""
+    UWORD NO_COMPU_METHOD 0 0 0 65535
+    BYTE_ORDER BIG_ENDIAN
+    ECU_ADDRESS 0x00000002
+  /end MEASUREMENT
+  /begin CHARACTERISTIC Inherits ""
+    VALUE 0x00000004 UWord 0 NO_COMPU_METHOD 0 255
+  /end CHARACTERISTIC
+/end MODULE
+"#;
+
+        let parsed = A2lParser::parse_a2l(content);
+
+        assert_eq!(parsed.byte_order_default, Some(Endianness::Little));
+        let order = |name: &str| {
+            parsed
+                .variables
+                .iter()
+                .find(|v| v.name == name)
+                .unwrap()
+                .byte_order
+        };
+        assert_eq!(order("BigWord"), Some(Endianness::Big));
+        assert_eq!(order("NewSpelling"), Some(Endianness::Big));
+        assert_eq!(order("Inherits"), None);
+    }
+
+    #[test]
+    fn byte_order_default_needs_mod_common_declaration() {
+        // 文件没声明默认字节序时为 None；变量块里的 BYTE_ORDER 不是模块级默认
+        assert_eq!(
+            A2lParser::parse_a2l("/begin MODULE M \"\"\n/end MODULE").byte_order_default,
+            None
+        );
+
+        let undeclared = r#"
+/begin MOD_COMMON
+  DEPOSIT ABSOLUTE
+/end MOD_COMMON
+"#;
+        assert_eq!(A2lParser::parse_a2l(undeclared).byte_order_default, None);
+
+        let only_variable = r#"
+/begin MEASUREMENT BigWord ""
+  UWORD NO_COMPU_METHOD 0 0 0 65535
+  BYTE_ORDER MSB_FIRST
+/end MEASUREMENT
+"#;
+        assert_eq!(A2lParser::parse_a2l(only_variable).byte_order_default, None);
+    }
+
+    #[test]
+    fn setting_byte_order_only_adds_that_line() {
+        let content = r#"
+/begin MEASUREMENT Speed ""
+  UWORD NO_COMPU_METHOD 0 0 0 65535
+  ECU_ADDRESS 0x00000000
+  FORMAT "%5.0"
+  SYMBOL_LINK "Speed" 0
+/end MEASUREMENT
+"#;
+        let (updated, result) = A2lGenerator::apply_changes(
+            content,
+            &[byte_order_edit("Speed", Endianness::Big)],
+            Endianness::Little,
+        )
+        .unwrap();
+
+        // 只多出一行，位置在 FORMAT 之后，其余原样
+        let expected = r#"
+/begin MEASUREMENT Speed ""
+  UWORD NO_COMPU_METHOD 0 0 0 65535
+  ECU_ADDRESS 0x00000000
+  FORMAT "%5.0"
+  BYTE_ORDER MSB_FIRST
+  SYMBOL_LINK "Speed" 0
+/end MEASUREMENT
+"#;
+        assert_eq!(updated, expected);
+        assert_eq!(result.modified, 1);
+    }
+
+    #[test]
+    fn setting_byte_order_replaces_existing_value() {
+        let content = r#"
+/begin MEASUREMENT Speed ""
+  UWORD NO_COMPU_METHOD 0 0 0 65535
+  BYTE_ORDER MSB_LAST
+  ECU_ADDRESS 0x00000000
+/end MEASUREMENT
+"#;
+
+        let (updated, _) = A2lGenerator::apply_changes(
+            content,
+            &[byte_order_edit("Speed", Endianness::Big)],
+            Endianness::Little,
+        )
+        .unwrap();
+
+        assert_eq!(updated.matches("BYTE_ORDER").count(), 1);
+        assert!(updated.contains("  BYTE_ORDER MSB_FIRST\n  ECU_ADDRESS 0x00000000"));
+    }
+
+    #[test]
+    fn setting_byte_order_leaves_bit_mask_untouched() {
+        // 手改字节序只动 BYTE_ORDER 这一行，位域掩码保持原样
+        let content = r#"
+/begin MEASUREMENT Flag ""
+  ULONG NO_COMPU_METHOD 0 0 0 1
+  BIT_MASK 0x800
+  ECU_ADDRESS 0x00000000
+  FORMAT "%10.0"
+/end MEASUREMENT
+"#;
+
+        let (updated, _) = A2lGenerator::apply_changes(
+            content,
+            &[byte_order_edit("Flag", Endianness::Big)],
+            Endianness::Little,
+        )
+        .unwrap();
+
+        assert!(updated.contains(
+            "  BIT_MASK 0x800\n  ECU_ADDRESS 0x00000000\n  FORMAT \"%10.0\"\n  BYTE_ORDER MSB_FIRST\n"
+        ));
+    }
+
+    #[test]
+    fn byte_order_line_follows_keyword_order() {
+        // 没有 FORMAT：跟在 ECU_ADDRESS 之后；地址也没有：排在 SYMBOL_LINK 之前；空块：紧挨 /end 之前
+        let content = r#"
+/begin MEASUREMENT NoFormat ""
+  UWORD NO_COMPU_METHOD 0 0 0 65535
+  ECU_ADDRESS 0x00000000
+/end MEASUREMENT
+/begin CHARACTERISTIC Sparse ""
+  ADDR_TYPE PADDR
+  EXTENDED_LIMITS 0 255
+  SYMBOL_LINK "Sparse" 0
+/end CHARACTERISTIC
+/begin MEASUREMENT Empty ""
+  UBYTE NO_COMPU_METHOD 0 0 0 255
+/end MEASUREMENT
+"#;
+        let edits = vec![
+            byte_order_edit("NoFormat", Endianness::Big),
+            byte_order_edit("Sparse", Endianness::Big),
+            byte_order_edit("Empty", Endianness::Big),
+        ];
+
+        let (updated, result) =
+            A2lGenerator::apply_changes(content, &edits, Endianness::Little).unwrap();
+
+        assert_eq!(result.modified, 3);
+        assert!(updated.contains(
+            "  ECU_ADDRESS 0x00000000\n  BYTE_ORDER MSB_FIRST\n/end MEASUREMENT"
+        ));
+        assert!(updated.contains("  EXTENDED_LIMITS 0 255\n  BYTE_ORDER MSB_FIRST\n  SYMBOL_LINK"));
+        assert!(updated.contains(
+            "  UBYTE NO_COMPU_METHOD 0 0 0 255\n  BYTE_ORDER MSB_FIRST\n/end MEASUREMENT"
+        ));
+    }
+
+    #[test]
+    fn generated_blocks_write_explicit_byte_order() {
+        let entry = A2lEntry::new(
+            "Speed".to_string(),
+            0x70000000,
+            4,
+            "ULONG".to_string(),
+            "uint32_t".to_string(),
+        );
+
+        let measurement =
+            A2lGenerator::generate_measurement_block_with_compu(&entry, None, Endianness::Big);
+        assert!(measurement.contains("FORMAT \"%10.0\"\n      BYTE_ORDER MSB_FIRST\n"));
+
+        let characteristic = A2lGenerator::generate_characteristic_block_with_record_layout(
+            &entry,
+            None,
+            Endianness::Little,
+            "__ULong_Value",
+        );
+        assert!(characteristic.contains("0 4294967295\n      BYTE_ORDER MSB_LAST\n"));
+    }
+
+    #[test]
+    fn added_variable_carries_byte_order_and_reads_back() {
+        let content = r#"
+/begin MODULE M ""
+/end MODULE
+"#;
+        let edits = vec![VariableEdit {
+            action: "add".to_string(),
+            original_name: String::new(),
+            changes: None,
+            entry: Some(A2lEntryInfo {
+                full_name: "Speed".to_string(),
+                address: 0x70000000,
+                size: 4,
+                a2l_type: "ULONG".to_string(),
+                type_name: "uint32_t".to_string(),
+                bit_offset: None,
+                bit_size: None,
+                symbol_link: None,
+            }),
+            export_mode: Some("measurement".to_string()),
+        }];
+
+        let (updated, result) =
+            A2lGenerator::apply_changes(content, &edits, Endianness::Big).unwrap();
+
+        assert_eq!(result.added, 1);
+        assert_eq!(
+            A2lParser::parse_all_variables(&updated)[0].byte_order,
+            Some(Endianness::Big)
+        );
     }
 }

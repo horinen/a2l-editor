@@ -38,6 +38,7 @@ fn reload_a2l_state(a2l_path: &Path, state: &mut AppState) -> Result<usize, Stri
     state.compu_methods = parsed.compu_methods;
     state.compu_ref_counts = ref_counts;
     state.tab_ref_pairs = parsed.tab_ref_pairs;
+    state.a2l_byte_order_default = parsed.byte_order_default;
     state.a2l_variables = parsed.variables;
     Ok(state.a2l_variables.len())
 }
@@ -108,6 +109,13 @@ fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
     (a_bytes.len() - ia).cmp(&(b_bytes.len() - ib))
 }
 
+fn endianness_label(endianness: Endianness) -> &'static str {
+    match endianness {
+        Endianness::Little => "小端",
+        Endianness::Big => "大端",
+    }
+}
+
 #[derive(Default)]
 pub struct AppState {
     pub store: Option<A2lEntryStore>,
@@ -121,7 +129,35 @@ pub struct AppState {
     pub compu_ref_counts: HashMap<String, usize>,
     /// 引用式文字表/插值表的真实项数：规则名 → 项数
     pub tab_ref_pairs: HashMap<String, usize>,
-    pub endianness: String,
+    /// ELF 的字节序：生成数据包时记在 meta 里，加载时读出；没加载 ELF 时为 None。
+    /// 没记录的旧数据包打不开，会引导重新生成
+    pub elf_endianness: Option<Endianness>,
+    /// A2L 模块级声明的默认字节序（MOD_COMMON 里的 BYTE_ORDER）；没声明为 None
+    pub a2l_byte_order_default: Option<Endianness>,
+}
+
+impl AppState {
+    /// 新写进 A2L 的变量用的字节序：先看 ELF，拿不到时按 A2L 声明的默认，都没有按小端
+    fn endianness_for_new_variables(&self) -> Endianness {
+        self.elf_endianness
+            .or(self.a2l_byte_order_default)
+            .unwrap_or(Endianness::Little)
+    }
+
+    /// A2L 声明的默认字节序和 ELF 不一致时的提示；没同时加载或不冲突时为 None。
+    /// 只提示不改动：文件里手写的、没写 BYTE_ORDER 的变量，测量工具是按 A2L 的默认读的
+    fn byte_order_mismatch(&self) -> Option<String> {
+        let elf = self.elf_endianness?;
+        let a2l = self.a2l_byte_order_default?;
+        if elf == a2l {
+            return None;
+        }
+        Some(format!(
+            "A2L 默认字节序（{}）与 ELF（{}）不一致，请确认 A2L 没有选错",
+            endianness_label(a2l),
+            endianness_label(elf)
+        ))
+    }
 }
 
 #[derive(Serialize)]
@@ -130,6 +166,8 @@ pub enum LoadResult {
     Ok {
         meta: PackageMetaInfo,
         entry_count: usize,
+        /// A2L 已加载且声明的默认字节序与这个 ELF 不一致时的提示
+        byte_order_mismatch: Option<String>,
     },
     /// 缓存过期（版本不符 / ELF 已修改 / 旧 schema），携带重新生成所需信息
     Stale {
@@ -161,14 +199,19 @@ fn stale_load_result(
         .map(|p| Path::new(p).is_file())
         .unwrap_or(false);
 
-    let reason = match (&stale.parser_version, stale.elf_mtime_mismatch) {
-        (Some(_), true) => "ELF 已修改，与数据包不匹配，请重新生成缓存".to_string(),
-        (Some(version), false) => format!(
-            "数据包由解析器版本 {} 生成，当前版本为 {}，请重新生成",
-            version,
-            DataPackage::parser_version()
-        ),
-        (None, _) => "数据包版本过旧（无法读取版本信息），请重新生成".to_string(),
+    // 版本号对得上的过期包，只可能是没记 ELF 字节序的旧包
+    let reason = if stale.missing_byte_order {
+        "数据包没有记录 ELF 的字节序，请重新生成".to_string()
+    } else {
+        match (&stale.parser_version, stale.elf_mtime_mismatch) {
+            (Some(_), true) => "ELF 已修改，与数据包不匹配，请重新生成缓存".to_string(),
+            (Some(version), false) => format!(
+                "数据包由解析器版本 {} 生成，当前版本为 {}，请重新生成",
+                version,
+                DataPackage::parser_version()
+            ),
+            (None, _) => "数据包版本过旧（无法读取版本信息），请重新生成".to_string(),
+        }
     };
 
     LoadResult::Stale {
@@ -202,6 +245,8 @@ pub struct A2lLoadResult {
     pub path: String,
     pub variable_count: usize,
     pub existing_names: Vec<String>,
+    /// ELF 已加载且 A2L 声明的默认字节序与它不一致时的提示
+    pub byte_order_mismatch: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -254,10 +299,14 @@ pub struct VariableInfo {
     pub unit: Option<String>,
     pub compu_type: Option<String>,
     pub compu_pair_count: Option<usize>,
+    /// 当前生效的字节序：变量块里显式写的优先，其次 A2L 模块级默认，都没有按小端
+    pub byte_order: Endianness,
+    /// 字节序是否显式写在变量块里；false 表示跟着 A2L 的默认
+    pub byte_order_explicit: bool,
 }
 
-impl From<&A2lVariable> for VariableInfo {
-    fn from(var: &A2lVariable) -> Self {
+impl VariableInfo {
+    fn new(var: &A2lVariable, byte_order_default: Option<Endianness>) -> Self {
         VariableInfo {
             name: var.name.clone(),
             address: var.address.clone(),
@@ -271,6 +320,11 @@ impl From<&A2lVariable> for VariableInfo {
             unit: var.unit.clone(),
             compu_type: var.compu_type.clone(),
             compu_pair_count: var.compu_pair_count,
+            byte_order: var
+                .byte_order
+                .or(byte_order_default)
+                .unwrap_or(Endianness::Little),
+            byte_order_explicit: var.byte_order.is_some(),
         }
     }
 }
@@ -309,10 +363,12 @@ fn load_from_package_internal(
     let entry_count = store.len();
 
     state.store = Some(store);
+    state.elf_endianness = meta.byte_order;
 
     Ok(LoadResult::Ok {
         meta: PackageMetaInfo::from(meta),
         entry_count,
+        byte_order_mismatch: state.byte_order_mismatch(),
     })
 }
 
@@ -338,11 +394,20 @@ pub fn load_package(path: String, state: State<Mutex<AppState>>) -> Result<LoadR
 
     state.elf_path = meta.elf_path.as_ref().map(|p| PathBuf::from(p));
     state.store = Some(store);
+    state.elf_endianness = meta.byte_order;
 
     Ok(LoadResult::Ok {
         meta: PackageMetaInfo::from(meta),
         entry_count,
+        byte_order_mismatch: state.byte_order_mismatch(),
     })
+}
+
+#[derive(Serialize)]
+pub struct GenerateResult {
+    pub meta: PackageMetaInfo,
+    /// A2L 已加载且声明的默认字节序与这个 ELF 不一致时的提示
+    pub byte_order_mismatch: Option<String>,
 }
 
 #[tauri::command]
@@ -350,7 +415,7 @@ pub fn generate_package(
     elf_path: String,
     output_path: Option<String>,
     state: State<Mutex<AppState>>,
-) -> Result<PackageMetaInfo, String> {
+) -> Result<GenerateResult, String> {
     // 生成前先清空旧条目（生成失败时也不再提供过期数据），解析期间不占用状态锁
     {
         let mut state = state.lock().map_err(|e| e.to_string())?;
@@ -377,8 +442,12 @@ pub fn generate_package(
     let mut state = state.lock().map_err(|e| e.to_string())?;
     state.store = Some(store);
     state.elf_path = Some(elf);
+    state.elf_endianness = meta.byte_order;
 
-    Ok(PackageMetaInfo::from(meta))
+    Ok(GenerateResult {
+        meta: PackageMetaInfo::from(meta),
+        byte_order_mismatch: state.byte_order_mismatch(),
+    })
 }
 
 #[tauri::command]
@@ -394,6 +463,7 @@ pub fn load_a2l(path: String, state: State<Mutex<AppState>>) -> Result<A2lLoadRe
         path: path.clone(),
         variable_count,
         existing_names,
+        byte_order_mismatch: state.byte_order_mismatch(),
     })
 }
 
@@ -493,6 +563,7 @@ pub fn search_a2l_variables(
 ) -> Result<Vec<VariableInfo>, String> {
     let state = state.lock().map_err(|e| e.to_string())?;
     let (q, starts, ends) = parse_query_anchors(&query);
+    let byte_order_default = state.a2l_byte_order_default;
 
     let variables: Vec<VariableInfo> = if q.is_empty() {
         state
@@ -500,7 +571,7 @@ pub fn search_a2l_variables(
             .iter()
             .skip(offset)
             .take(limit)
-            .map(VariableInfo::from)
+            .map(|v| VariableInfo::new(v, byte_order_default))
             .collect()
     } else {
         let q_lower = q.to_lowercase();
@@ -513,7 +584,7 @@ pub fn search_a2l_variables(
             })
             .skip(offset)
             .take(limit)
-            .map(VariableInfo::from)
+            .map(|v| VariableInfo::new(v, byte_order_default))
             .collect()
     };
 
@@ -550,11 +621,8 @@ pub fn export_entries(
         _ => return Err("无效的导出模式".to_string()),
     };
 
-    let endianness = if state.endianness == "big" {
-        Endianness::Big
-    } else {
-        Endianness::Little
-    };
+    // 导出的变量按 ELF 的字节序写，每个都显式带 BYTE_ORDER
+    let endianness = state.endianness_for_new_variables();
 
     let result = A2lGenerator::append_to_file(&entries, &a2l_path, export_kind, endianness)
         .map_err(|e| format!("导出失败: {}", e))?;
@@ -606,6 +674,7 @@ pub struct VariableEditInput {
     pub data_type: Option<String>,
     pub var_type: Option<String>,
     pub bit_mask: Option<String>,
+    pub byte_order: Option<Endianness>,
     pub compu_method: Option<String>,
     pub f: Option<f64>,
     pub offset: Option<f64>,
@@ -634,6 +703,7 @@ pub fn save_a2l_changes(
                 || e.data_type.is_some()
                 || e.var_type.is_some()
                 || e.bit_mask.is_some()
+                || e.byte_order.is_some()
                 || e.compu_method.is_some()
                 || e.f.is_some()
                 || e.offset.is_some()
@@ -646,6 +716,7 @@ pub fn save_a2l_changes(
                     data_type: e.data_type,
                     var_type: e.var_type,
                     bit_mask: e.bit_mask,
+                    byte_order: e.byte_order,
                     compu_method: e.compu_method,
                     f: e.f,
                     offset: e.offset,
@@ -671,11 +742,8 @@ pub fn save_a2l_changes(
 
     let content = read_a2l_file(a2l_path)?;
 
-    let endianness = if state.endianness == "big" {
-        Endianness::Big
-    } else {
-        Endianness::Little
-    };
+    // 只有新增变量会用到字节序；修改变量时各改各的，不读这个值
+    let endianness = state.endianness_for_new_variables();
 
     let (new_content, result) = A2lGenerator::apply_changes(&content, &variable_edits, endianness)
         .map_err(|e| format!("应用变更失败: {}", e))?;
@@ -686,16 +754,6 @@ pub fn save_a2l_changes(
     reload_a2l_state(&a2l_path, &mut state)?;
 
     Ok(result)
-}
-
-#[tauri::command]
-pub fn set_endianness(endianness: String, state: State<Mutex<AppState>>) -> Result<(), String> {
-    if endianness != "little" && endianness != "big" {
-        return Err("无效的字节序，必须是 'little' 或 'big'".to_string());
-    }
-    let mut state = state.lock().map_err(|e| e.to_string())?;
-    state.endianness = endianness;
-    Ok(())
 }
 
 #[derive(Serialize)]
@@ -737,6 +795,7 @@ pub fn update_a2l_addresses(state: State<Mutex<AppState>>) -> Result<UpdateAddre
                     data_type: None,
                     var_type: None,
                     bit_mask: None,
+                    byte_order: None,
                     compu_method: None,
                     f: None,
                     offset: None,
@@ -761,12 +820,8 @@ pub fn update_a2l_addresses(state: State<Mutex<AppState>>) -> Result<UpdateAddre
 
     let content = read_a2l_file(a2l_path)?;
 
-    let endianness = if state.endianness == "big" {
-        Endianness::Big
-    } else {
-        Endianness::Little
-    };
-    let (new_content, _) = A2lGenerator::apply_changes(&content, &edits, endianness)
+    // 这里只有修改地址的改动，用不到字节序
+    let (new_content, _) = A2lGenerator::apply_changes(&content, &edits, Endianness::Little)
         .map_err(|e| format!("更新地址失败: {}", e))?;
 
     std::fs::write(a2l_path, new_content).map_err(|e| format!("写入 A2L 文件失败: {}", e))?;

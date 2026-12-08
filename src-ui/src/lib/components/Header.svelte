@@ -1,10 +1,11 @@
 <script lang="ts">
   import { fly } from 'svelte/transition';
-  import { currentTheme, a2lPath, endianness } from '$lib/stores';
+  import { currentTheme, a2lPath } from '$lib/stores';
   import { themes, themeNames, applyTheme, cycleTheme } from '$lib/themes';
   import { showAboutDialog, showGenerateDialog, showHelpDialog, statusMessage, isLoading } from '$lib/stores';
   import { open } from '@tauri-apps/plugin-dialog';
-  import { loadElf, loadPackage, loadA2l, setEndianness, updateA2lAddresses, searchElfEntries, searchA2lVariables } from '$lib/commands';
+  import { loadElf, loadPackage, loadA2l, updateA2lAddresses, searchElfEntries, searchA2lVariables } from '$lib/commands';
+  import { withByteOrderHint } from '$lib/byteOrder';
   import { 
     elfPath, elfFileName, elfTotalCount, elfEntries,
     packagePath, a2lVariables, a2lNames
@@ -48,7 +49,9 @@
 
       const name = path.split('/').pop() || path;
       recentElfFiles = addRecentElfFile(path, name);
-      statusMessage.set(`✅ 已加载 ${result.entry_count} 个条目`);
+      statusMessage.set(
+        withByteOrderHint(`✅ 已加载 ${result.entry_count} 个条目`, result.byte_order_mismatch)
+      );
     } catch (e) {
       statusMessage.set(`❌ 加载失败: ${e}`);
       if (String(e).includes('数据包不存在')) {
@@ -78,7 +81,12 @@
       
       const name = path.split('/').pop() || path;
       recentA2lFiles = addRecentA2lFile(path, name);
-      statusMessage.set(`✅ 已加载目标 A2L (${result.variable_count} 个变量)`);
+      statusMessage.set(
+        withByteOrderHint(
+          `✅ 已加载目标 A2L (${result.variable_count} 个变量)`,
+          result.byte_order_mismatch
+        )
+      );
     } catch (e) {
       statusMessage.set(`❌ 加载 A2L 失败: ${e}`);
       recentA2lFiles = removeRecentA2lFile(path);
@@ -125,7 +133,9 @@
           const entries = await searchElfEntries('', 0, 10000);
           elfEntries.set(entries);
 
-          statusMessage.set(`✅ 已加载 ${result.entry_count} 个条目`);
+          statusMessage.set(
+            withByteOrderHint(`✅ 已加载 ${result.entry_count} 个条目`, result.byte_order_mismatch)
+          );
         }
       } catch (e) {
         statusMessage.set(`❌ 加载失败: ${e}`);
@@ -153,12 +163,6 @@
     const next = cycleTheme($currentTheme);
     currentTheme.set(next);
     applyTheme(next);
-  }
-
-  async function handleToggleEndianness() {
-    const next = $endianness === 'little' ? 'big' : 'little';
-    endianness.set(next);
-    await setEndianness(next);
   }
 
   async function handleUpdateAddresses() {
@@ -262,9 +266,6 @@
     <button class="icon-btn" onclick={() => showAboutDialog.set(true)}>ℹ️ 关于</button>
   </div>
   <div class="right">
-    <button class="icon-btn endianness-btn" onclick={handleToggleEndianness} title="切换字节序">
-      {$endianness === 'little' ? '小端' : '大端'}
-    </button>
     <button class="icon-btn theme-btn" onclick={handleCycleTheme} title="切换主题">🎨</button>
     <span class="version">{version}</span>
   </div>
@@ -388,10 +389,5 @@
     font-size: 12px;
     color: var(--text-muted);
     margin-left: 8px;
-  }
-
-  .endianness-btn {
-    min-width: 48px;
-    text-align: center;
   }
 </style>

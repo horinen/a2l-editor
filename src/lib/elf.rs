@@ -1,7 +1,7 @@
 use crate::dwarf::DwarfParser;
 use crate::types::{
-    infer_a2l_type_from_encoding, A2lEntry, A2lEntryStore, BitfieldGroup, TypeInfo, TypeKind,
-    Variable, MAX_ARRAY_EXPAND, MAX_NESTING_DEPTH,
+    infer_a2l_type_from_encoding, A2lEntry, A2lEntryStore, BitfieldGroup, Endianness, TypeInfo,
+    TypeKind, Variable, MAX_ARRAY_EXPAND, MAX_NESTING_DEPTH,
 };
 use anyhow::{Context, Result};
 use memmap2::Mmap;
@@ -398,6 +398,28 @@ impl ElfParser {
 
     pub fn set_a2l_entries(&mut self, store: A2lEntryStore) {
         self.a2l_entries = Some(store);
+    }
+
+    /// 只读 ELF 文件头的 EI_DATA 判断字节序，不解析整个文件。
+    /// 文件读不了、不是 ELF 或 EI_DATA 取值未知时为 None
+    pub fn read_endianness(path: &Path) -> Option<Endianness> {
+        use std::io::Read;
+
+        // e_ident 开头：魔数 4 字节、EI_CLASS、EI_DATA（1 小端，2 大端）
+        const ELF_MAGIC: [u8; 4] = [0x7F, b'E', b'L', b'F'];
+        let mut ident = [0u8; 6];
+        File::open(path)
+            .ok()?
+            .read_exact(&mut ident)
+            .ok()?;
+        if ident[..4] != ELF_MAGIC {
+            return None;
+        }
+        match ident[5] {
+            1 => Some(Endianness::Little),
+            2 => Some(Endianness::Big),
+            _ => None,
+        }
     }
 
     fn expand_all_entries(
@@ -1085,5 +1107,45 @@ mod tests {
         assert_eq!(store.entries[0].a2l_type, "UWORD");
         assert_eq!(store.entries[3].full_name, "UnknownArray._3_");
         assert_eq!(store.entries[3].address, 0x4006);
+    }
+
+    #[test]
+    fn read_endianness_only_needs_the_file_header() {
+        fn write_ident(name: &str, ei_data: u8) -> std::path::PathBuf {
+            // 只有文件头：魔数、EI_CLASS、EI_DATA
+            let mut header = vec![0u8; 20];
+            header[..4].copy_from_slice(&[0x7F, b'E', b'L', b'F']);
+            header[4] = 2;
+            header[5] = ei_data;
+            let path = std::env::temp_dir().join(format!(
+                "a2l-editor-{}-{}.elf",
+                name,
+                std::process::id()
+            ));
+            std::fs::write(&path, header).unwrap();
+            path
+        }
+
+        let little = write_ident("endian-little", 1);
+        let big = write_ident("endian-big", 2);
+        let unknown = write_ident("endian-unknown", 9);
+        let not_elf = write_ident("endian-not-elf", 1);
+        std::fs::write(&not_elf, b"not an elf file").unwrap();
+
+        assert_eq!(
+            ElfParser::read_endianness(&little),
+            Some(Endianness::Little)
+        );
+        assert_eq!(ElfParser::read_endianness(&big), Some(Endianness::Big));
+        assert_eq!(ElfParser::read_endianness(&unknown), None);
+        assert_eq!(ElfParser::read_endianness(&not_elf), None);
+        assert_eq!(
+            ElfParser::read_endianness(Path::new("a2l-editor-no-such-file.elf")),
+            None
+        );
+
+        for path in [little, big, unknown, not_elf] {
+            let _ = std::fs::remove_file(path);
+        }
     }
 }

@@ -3,7 +3,7 @@ use a2l_editor::{
     GenerationProfile, TypeInfo, TypeKind,
 };
 use anyhow::Result;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 fn main() -> Result<()> {
@@ -389,13 +389,13 @@ fn cmd_entries(
     println!("匹配条目: {}", entries.len());
     println!();
 
+    // 字节序跟 ELF 走
+    let endianness = elf_endianness(elf_path);
+
     for entry in entries.iter().take(limit) {
         if show_a2l {
-            let block = A2lGenerator::generate_measurement_block_with_compu(
-                entry,
-                None,
-                Endianness::Little,
-            );
+            let block =
+                A2lGenerator::generate_measurement_block_with_compu(entry, None, endianness);
             print!("{}", block);
         } else {
             let bit_info = match (entry.bit_offset, entry.bit_size) {
@@ -437,15 +437,32 @@ fn cmd_export(elf_path: &PathBuf, a2l_path: &PathBuf, mode: &str) -> Result<()> 
         _ => ExportKind::Measurement,
     };
 
+    let endianness = elf_endianness(elf_path);
     println!();
     println!("导出 {} 条目到: {}", store.len(), a2l_path.display());
+    println!(
+        "字节序: {}（每个变量显式写 BYTE_ORDER {}）",
+        endianness_label(endianness),
+        endianness.byte_order_keyword()
+    );
 
-    let result =
-        A2lGenerator::append_to_file(&store.entries, a2l_path, export_kind, Endianness::Little)?;
+    let result = A2lGenerator::append_to_file(&store.entries, a2l_path, export_kind, endianness)?;
 
     println!("已添加: {}, 已跳过(重复): {}", result.added, result.skipped);
 
     Ok(())
+}
+
+/// 导出用的字节序：ELF 自己的字节序，读不出文件头按小端
+fn elf_endianness(elf_path: &Path) -> Endianness {
+    ElfParser::read_endianness(elf_path).unwrap_or(Endianness::Little)
+}
+
+fn endianness_label(endianness: Endianness) -> &'static str {
+    match endianness {
+        Endianness::Little => "小端",
+        Endianness::Big => "大端",
+    }
 }
 
 fn cmd_inspect(elf_path: &PathBuf, opts: &[String]) -> Result<()> {

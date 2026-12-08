@@ -156,8 +156,15 @@
         </section>
 
         <section>
-          <h3>字节序设置</h3>
-          <p>点击 Header 右侧「小端」/「大端」按钮切换字节序</p>
+          <h3>字节序 (BYTE_ORDER)</h3>
+          <p>字节序是每个变量自己的属性，写在变量块里的 <code>BYTE_ORDER</code>（<code>MSB_LAST</code> 是小端，<code>MSB_FIRST</code> 是大端）。</p>
+          <ul>
+            <li><strong>导出的变量</strong>: 自动取 ELF 自己的字节序，每个变量都显式写入</li>
+            <li><strong>修改单个变量</strong>: 编辑区域的「字节序」下拉框。保存只写入这一行，BIT_MASK 等其他属性不动</li>
+            <li><strong>批量</strong>: 多选后在「字节序」区块选择并应用到选中变量，和转换设置的保存互不影响；已经是所选字节序的变量跳过</li>
+            <li><strong>文件默认</strong>: 变量块里没写字节序的，按 A2L 模块级默认（MOD_COMMON 里的 BYTE_ORDER）显示，都没声明时按小端</li>
+            <li><strong>不一致提示</strong>: A2L 声明的默认字节序和 ELF 不一致时，状态栏在加载信息后提示，不会自动改动任何变量</li>
+          </ul>
         </section>
       </div>
     </div>

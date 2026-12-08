@@ -29,7 +29,7 @@
         { "action": "assert_result_equals", "expect": true },
         { "action": "execute_script", "script": "return document.querySelector('.menu-btn') !== null;" },
         { "action": "assert_result_equals", "expect": true },
-        { "action": "execute_script", "script": "return document.querySelector('.endianness-btn') !== null;" },
+        { "action": "execute_script", "script": "return document.querySelector('.theme-btn') !== null;" },
         { "action": "assert_result_equals", "expect": true }
       ],
       "expected_result": "Header 组件包含所有必要元素"
@@ -45,42 +45,6 @@
         { "action": "assert_result_equals", "expect": 0 }
       ],
       "expected_result": "未加载时返回 0"
-    },
-    {
-      "id": "TC-004",
-      "suite": "tauri_commands",
-      "name": "test_set_endianness_little",
-      "description": "测试设置字节序为小端",
-      "priority": "high",
-      "steps": [
-        { "action": "execute_script", "script": "return window.__TAURI__.core.invoke('set_endianness', { endianness: 'little' }).then(() => 'success').catch(e => 'error: ' + e);" },
-        { "action": "assert_result_equals", "expect": "success" }
-      ],
-      "expected_result": "设置小端字节序成功"
-    },
-    {
-      "id": "TC-005",
-      "suite": "tauri_commands",
-      "name": "test_set_endianness_big",
-      "description": "测试设置字节序为大端",
-      "priority": "high",
-      "steps": [
-        { "action": "execute_script", "script": "return window.__TAURI__.core.invoke('set_endianness', { endianness: 'big' }).then(() => 'success').catch(e => 'error: ' + e);" },
-        { "action": "assert_result_equals", "expect": "success" }
-      ],
-      "expected_result": "设置大端字节序成功"
-    },
-    {
-      "id": "TC-006",
-      "suite": "tauri_commands",
-      "name": "test_set_endianness_invalid",
-      "description": "测试设置无效字节序返回错误",
-      "priority": "high",
-      "steps": [
-        { "action": "execute_script", "script": "return window.__TAURI__.core.invoke('set_endianness', { endianness: 'invalid' }).then(() => 'no error').catch(e => 'error: ' + e);" },
-        { "action": "assert_result_contains", "expect": "error" }
-      ],
-      "expected_result": "无效字节序返回错误"
     },
     {
       "id": "TC-007",
@@ -117,22 +81,6 @@
         { "action": "assert_result_equals", "expect": true }
       ],
       "expected_result": "点击菜单按钮后菜单打开"
-    },
-    {
-      "id": "TC-010",
-      "suite": "ui_interactions",
-      "name": "test_endianness_button_changes_state",
-      "description": "测试字节序按钮点击后状态变化",
-      "priority": "high",
-      "steps": [
-        { "action": "execute_script", "script": "return document.querySelector('.endianness-btn')?.textContent?.trim();" },
-        { "action": "store_result", "key": "state_before" },
-        { "action": "execute_script", "script": "document.querySelector('.endianness-btn')?.click(); return true;" },
-        { "action": "wait", "duration": 300 },
-        { "action": "execute_script", "script": "return document.querySelector('.endianness-btn')?.textContent?.trim();" },
-        { "action": "assert_result_changed", "from": "stored:state_before" }
-      ],
-      "expected_result": "字节序按钮文本从小端变为大端或反之"
     },
     {
       "id": "TC-011",

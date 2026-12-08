@@ -8,6 +8,7 @@ import {
   loadPackage, loadA2l, searchElfEntries, searchA2lVariables
 } from './commands';
 import { handleStalePackage } from './stalePackage';
+import { withByteOrderHint } from './byteOrder';
 
 export function setupAutoLoad(onAutoLoad?: () => void) {
   listen<{ package?: string; a2l?: string }>(
@@ -34,7 +35,9 @@ export function setupAutoLoad(onAutoLoad?: () => void) {
             elfTotalCount.set(result.entry_count);
             const entries = await searchElfEntries('', 0, 10000);
             elfEntries.set(entries);
-            statusMessage.set(`✅ 已加载 ${result.entry_count} 个条目`);
+            statusMessage.set(
+              withByteOrderHint(`✅ 已加载 ${result.entry_count} 个条目`, result.byte_order_mismatch)
+            );
           }
         } catch (e) {
           statusMessage.set(`❌ 加载数据包失败: ${e}`);
@@ -50,7 +53,12 @@ export function setupAutoLoad(onAutoLoad?: () => void) {
           a2lNames.set(new Set(result.existing_names));
           const vars = await searchA2lVariables('', 0, 10000);
           a2lVariables.set(vars);
-          statusMessage.set(`✅ 已加载目标 A2L (${result.variable_count} 个变量)`);
+          statusMessage.set(
+            withByteOrderHint(
+              `✅ 已加载目标 A2L (${result.variable_count} 个变量)`,
+              result.byte_order_mismatch
+            )
+          );
         } catch (e) {
           statusMessage.set(`❌ 加载 A2L 失败: ${e}`);
         }
@@ -108,7 +116,9 @@ export async function testLoadFiles(pkgPath?: string, a2lFilePath?: string): Pro
       }
       
       elfEntries.set(entries);
-      statusMessage.set(`✅ 已加载 ${result.entry_count} 个条目`);
+      statusMessage.set(
+              withByteOrderHint(`✅ 已加载 ${result.entry_count} 个条目`, result.byte_order_mismatch)
+            );
     }
     
     if (a2lFilePath) {
@@ -127,7 +137,12 @@ export async function testLoadFiles(pkgPath?: string, a2lFilePath?: string): Pro
       debug.a2lVarsCount = vars.length;
       
       a2lVariables.set(vars);
-      statusMessage.set(`✅ 已加载目标 A2L (${result.variable_count} 个变量)`);
+      statusMessage.set(
+            withByteOrderHint(
+              `✅ 已加载目标 A2L (${result.variable_count} 个变量)`,
+              result.byte_order_mismatch
+            )
+          );
     }
     
     isLoading.set(false);

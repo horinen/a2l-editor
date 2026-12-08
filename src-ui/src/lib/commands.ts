@@ -4,7 +4,6 @@ import type {
   A2lVariable, 
   A2lVariableEdit,
   LoadResult, 
-  PackageMeta, 
   A2lLoadResult, 
   ExportResult,
   SaveResult,
@@ -14,6 +13,7 @@ import type {
   CompuMethodDetail,
   CompuMethodInput,
   PreviewResult,
+  GenerateResult,
 } from './types';
 
 // 文件操作
@@ -25,7 +25,7 @@ export async function loadPackage(path: string): Promise<LoadResult> {
   return invoke('load_package', { path });
 }
 
-export async function generatePackage(elfPath: string, outputPath?: string): Promise<PackageMeta> {
+export async function generatePackage(elfPath: string, outputPath?: string): Promise<GenerateResult> {
   return invoke('generate_package', { elfPath, outputPath });
 }
 
@@ -82,6 +82,7 @@ export async function saveA2lChanges(edits: A2lVariableEdit[]): Promise<SaveResu
     data_type: e.data_type,
     var_type: e.var_type,
     bit_mask: e.bit_mask,
+    byte_order: e.byte_order,
     compu_method: e.compu_method,
     f: e.f,
     offset: e.offset,
@@ -91,10 +92,6 @@ export async function saveA2lChanges(edits: A2lVariableEdit[]): Promise<SaveResu
     export_mode: e.exportMode,
   }));
   return invoke('save_a2l_changes', { edits: inputEdits });
-}
-
-export async function setEndianness(endianness: 'little' | 'big'): Promise<void> {
-  return invoke('set_endianness', { endianness });
 }
 
 export async function updateA2lAddresses(): Promise<UpdateAddressResult> {

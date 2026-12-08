@@ -95,6 +95,7 @@ Tauri 命令定义在 `src-tauri/src/commands.rs`，前端调用在 `src-ui/src/
 - **`src-tauri/src/main.rs`** 是 Tauri 应用入口的实体文件，不要改成符号链接：Windows 上 `core.symlinks=false` 时检出后会变成只含路径的纯文本，编译报 `expected item`
 - **线性系数设置**的前端在 `src-ui/src/lib/conversionRules.ts`（规则列表、校验、批量动作）和 `A2lEditor.svelte`，只支持 LINEAR。不支持的 COMPU_METHOD 类型（FORM / RAT_FUNC 等）由解析器记到变量的 `compu_type`，前端据此只读保护，不要当成 LINEAR
 - **批量改变量**走 `A2lGenerator::modify_variables` 一次扫描；逐个调用 `modify_variable` 在大文件上极慢（56MB 文件 300 个变量约 186 秒）
+- **字节序**是按变量的属性（变量块里的 `BYTE_ORDER`，写入只用旧拼写 `MSB_LAST` / `MSB_FIRST`），没有全局开关。ELF 的字节序在生成数据包时记进 meta（`ElfParser::read_endianness` 只读文件头）；没记这一项的旧数据包按不兼容处理（`DataPackage::probe_stale` 判为过期，引导重新生成），不给旧 schema 加回退。新写入的变量取 ELF 的字节序并显式写出。**手改只做用户字面上的那一项**：改字节序只动 `BYTE_ORDER` 这一行，不自动重算 `BIT_MASK` 或别的属性。前端的批量逻辑在 `src-ui/src/lib/byteOrder.ts`
 - **`CompuMethodPanel.svelte`** 没有入口，是未启用的旧面板；转换规则的日常操作走 `A2lEditor.svelte`
 - `src-ui/vite.test.config.ts` 用于 tauri-driver 测试时 mock Tauri API，非日常开发使用
 
@@ -114,7 +115,6 @@ Tauri 命令定义在 `src-tauri/src/commands.rs`，前端调用在 `src-ui/src/
 | `export_entries` | 导出条目到 A2L |
 | `delete_variables` | 删除 A2L 变量 |
 | `save_a2l_changes` | 保存 A2L 编辑（修改和删除各一次扫描处理一批） |
-| `set_endianness` | 设置字节序 |
 | `list_compu_methods` | 列出转换规则（读缓存，加载和保存后随变量一起刷新） |
 | `get_compu_method` | 获取单条转换规则 |
 | `save_compu_method_cmd` | 新建规则；修改已有线性规则时只原地替换 F/OFFSET/单位 |

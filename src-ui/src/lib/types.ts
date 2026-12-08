@@ -10,6 +10,8 @@ export interface A2lEntry {
   symbol_link?: string | null;
 }
 
+export type Endianness = 'little' | 'big';
+
 export interface A2lVariable {
   name: string;
   address: string | null;
@@ -26,11 +28,17 @@ export interface A2lVariable {
   compu_type: string | null;
   /** 文字表/插值表项数，仅 TAB_* 类型有值 */
   compu_pair_count: number | null;
+  /** 当前生效的字节序：变量块里显式写的优先，其次 A2L 模块级默认，都没有按小端 */
+  byte_order: Endianness;
+  /** 字节序是否显式写在变量块里；false 表示跟着 A2L 的默认 */
+  byte_order_explicit: boolean;
 }
 
 export interface LoadOkResult {
   meta: PackageMeta;
   entry_count: number;
+  /** A2L 已加载且声明的默认字节序与这个 ELF 不一致时的提示 */
+  byte_order_mismatch: string | null;
 }
 
 export interface LoadStaleResult {
@@ -57,6 +65,14 @@ export interface A2lLoadResult {
   path: string;
   variable_count: number;
   existing_names: string[];
+  /** ELF 已加载且 A2L 声明的默认字节序与它不一致时的提示 */
+  byte_order_mismatch: string | null;
+}
+
+export interface GenerateResult {
+  meta: PackageMeta;
+  /** A2L 已加载且声明的默认字节序与这个 ELF 不一致时的提示 */
+  byte_order_mismatch: string | null;
 }
 
 export interface ExportResult {
@@ -78,6 +94,8 @@ export interface A2lVariableEdit {
   data_type?: string;
   var_type?: 'MEASUREMENT' | 'CHARACTERISTIC';
   bit_mask?: string;
+  /** 设成哪种字节序：只在变量块里写入 BYTE_ORDER，别的属性不动 */
+  byte_order?: Endianness;
   compu_method?: string;
   f?: number;
   offset?: number;

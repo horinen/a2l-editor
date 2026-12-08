@@ -51,9 +51,14 @@
       elfPath: null,
       a2lPath: null,
       a2lNames: new Set(),
-      endianness: 'little',
       packageMeta: null,
     };
+
+    // 模拟变量都带上的字节序字段：一半显式写进变量块，另一半按 A2L 默认（小端）生效
+    function mockByteOrder() {
+      const explicit = Math.random() > 0.5;
+      return { byte_order: 'little', byte_order_explicit: explicit };
+    }
 
     // ============================================================
     // Mock Data Generators
@@ -96,6 +101,7 @@
           address: '0x' + entry.address.toString(16).toUpperCase().padStart(8, '0'),
           data_type: dataTypes[Math.floor(Math.random() * dataTypes.length)],
           var_type: varTypes[Math.floor(Math.random() * varTypes.length)],
+          ...mockByteOrder(),
         });
       }
 
@@ -107,6 +113,7 @@
           address: '0x' + (0x20000000 + Math.floor(Math.random() * 0x1000000)).toString(16).toUpperCase().padStart(8, '0'),
           data_type: dataTypes[Math.floor(Math.random() * dataTypes.length)],
           var_type: varTypes[Math.floor(Math.random() * varTypes.length)],
+          ...mockByteOrder(),
         });
       }
 
@@ -134,7 +141,11 @@
             entry_count: mockState.elfEntries.length,
             created_at: Date.now() - Math.floor(Math.random() * 86400000 * 30),
           };
-          return { meta: mockState.packageMeta, entry_count: mockState.elfEntries.length };
+          return {
+            meta: mockState.packageMeta,
+            entry_count: mockState.elfEntries.length,
+            byte_order_mismatch: null,
+          };
         }
 
         case 'generate_package': {
@@ -145,7 +156,7 @@
             entry_count: mockState.elfEntries.length,
             created_at: Date.now(),
           };
-          return mockState.packageMeta;
+          return { meta: mockState.packageMeta, byte_order_mismatch: null };
         }
 
         case 'load_a2l': {
@@ -155,6 +166,7 @@
             path: args.path,
             variable_count: mockState.a2lVariables.length,
             existing_names: Array.from(mockState.a2lNames),
+            byte_order_mismatch: null,
           };
         }
 
@@ -198,6 +210,9 @@
                 address: '0x' + entry.address.toString(16).toUpperCase().padStart(8, '0'),
                 data_type: 'UBYTE',
                 var_type: args.mode === 'measurement' ? 'MEASUREMENT' : 'CHARACTERISTIC',
+                // 从 ELF 导出的变量都显式写字节序
+                byte_order: 'little',
+                byte_order_explicit: true,
               });
               mockState.a2lNames.add(entry.full_name);
               result.added++;
@@ -229,6 +244,11 @@
                 if (edit.address) variable.address = edit.address;
                 if (edit.data_type) variable.data_type = edit.data_type;
                 if (edit.var_type) variable.var_type = edit.var_type;
+                // 改字节序只动这一项，保存后就是显式写进变量块的了
+                if (edit.byte_order) {
+                  variable.byte_order = edit.byte_order;
+                  variable.byte_order_explicit = true;
+                }
                 result.modified++;
               }
             } else if (edit.action === 'add') {
@@ -238,6 +258,8 @@
                   address: '0x' + edit.entry.address.toString(16).toUpperCase().padStart(8, '0'),
                   data_type: 'UBYTE',
                   var_type: edit.export_mode === 'characteristic' ? 'CHARACTERISTIC' : 'MEASUREMENT',
+                  byte_order: 'little',
+                  byte_order_explicit: true,
                 });
                 mockState.a2lNames.add(edit.entry.full_name);
                 result.added++;
@@ -248,11 +270,6 @@
           }
           mockState.a2lNames = new Set(mockState.a2lVariables.map(v => v.name));
           return result;
-        }
-
-        case 'set_endianness': {
-          mockState.endianness = args.endianness;
-          return;
         }
 
         default:

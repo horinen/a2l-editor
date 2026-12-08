@@ -22,6 +22,7 @@
     packagePath, a2lNames, isLoading
   } from '$lib/stores';
   import { exportEntries, deleteVariables, searchA2lVariables, searchElfEntries, loadElf, loadA2l } from '$lib/commands';
+  import { withByteOrderHint } from '$lib/byteOrder';
   import { writeText } from '@tauri-apps/plugin-clipboard-manager';
   import { tick } from 'svelte';
   import {
@@ -58,7 +59,9 @@
             packagePath.set(path + '.a2ldata');
             const entries = await searchElfEntries('', 0, 10000);
             elfEntries.set(entries);
-            statusMessage.set(`✅ 已恢复 ${result.entry_count} 个条目`);
+            statusMessage.set(
+              withByteOrderHint(`✅ 已恢复 ${result.entry_count} 个条目`, result.byte_order_mismatch)
+            );
           }
         } catch (e) {
           if (String(e).includes('数据包不存在')) {
@@ -84,12 +87,12 @@
           a2lNames.set(new Set(result.existing_names));
           const vars = await searchA2lVariables('', 0, 10000);
           a2lVariables.set(vars);
-          statusMessage.update(prev => {
-            if (prev.includes('已恢复') && prev.includes('条目')) {
-              return prev + `，A2L (${result.variable_count} 个变量)`;
-            }
-            return `✅ 已恢复 A2L (${result.variable_count} 个变量)`;
-          });
+          statusMessage.update(prev => withByteOrderHint(
+            prev.includes('已恢复') && prev.includes('条目')
+              ? prev + `，A2L (${result.variable_count} 个变量)`
+              : `✅ 已恢复 A2L (${result.variable_count} 个变量)`,
+            result.byte_order_mismatch
+          ));
         } catch (e) {
           statusMessage.set(`⚠️ 上次 A2L 文件已不可用: ${e}`);
           removeRecentA2lFile(recentA2l[0].path);

@@ -3,20 +3,24 @@
 ## 一、Tauri 命令测试模式
 
 ### 1.1 枚举设置类命令
-适用于：`set_endianness` 等有固定选项的命令
+适用于：带固定取值参数的命令，如 `save_a2l_changes` 的 `byte_order`（`little` / `big`）
 
 **必须覆盖的测试场景**：
 | 场景 | 测试内容 | 示例 |
 |------|----------|------|
-| 正常值 A | 设置第一个有效值 | `set_endianness('little')` → success |
-| 正常值 B | 设置第二个有效值 | `set_endianness('big')` → success |
-| 无效值 | 设置不存在的值 | `set_endianness('invalid')` → error |
+| 正常值 A | 第一个有效值 | `byte_order: 'little'` → 保存成功 |
+| 正常值 B | 第二个有效值 | `byte_order: 'big'` → 保存成功 |
+| 无效值 | 不存在的值 | `byte_order: 'invalid'` → 参数校验报错 |
 
-**步骤模板**：
+**注意事项**：
+- 正常值要先加载 A2L 才会保存成功
+- 无效值在参数校验阶段就被拒绝，不依赖已加载的文件
+
+**步骤模板**（无效值）：
 ```json
 [
-  { "action": "execute_script", "script": "return window.__TAURI__.core.invoke('set_endianness', { endianness: 'little' }).then(() => 'success').catch(e => 'error: ' + e);" },
-  { "action": "assert_result_equals", "expect": "success" }
+  { "action": "execute_script", "script": "return window.__TAURI__.core.invoke('save_a2l_changes', { edits: [{ action: 'modify', original_name: 'Var', byte_order: 'invalid' }] }).then(() => 'success').catch(e => 'error: ' + e);" },
+  { "action": "assert_result_contains", "expect": "error" }
 ]
 ```
 
@@ -45,22 +49,22 @@
 ## 二、UI 交互测试模式
 
 ### 2.1 状态切换按钮
-适用于：字节序切换、主题切换
+适用于：主题切换
 
 **必须覆盖的测试场景**：
 | 场景 | 测试内容 |
 |------|----------|
-| 状态变化 | 点击后文本实际变化 |
+| 状态变化 | 点击后主题类名实际变化 |
 | 循环切换 | 多次点击能循环回初始状态 |
 
 **步骤模板**：
 ```json
 [
-  { "action": "execute_script", "script": "return document.querySelector('.endianness-btn')?.textContent?.trim();" },
+  { "action": "execute_script", "script": "return document.documentElement.className;" },
   { "action": "store_result", "key": "before" },
-  { "action": "execute_script", "script": "document.querySelector('.endianness-btn')?.click(); return true;" },
-  { "action": "wait", "duration": 300 },
-  { "action": "execute_script", "script": "return document.querySelector('.endianness-btn')?.textContent?.trim();" },
+  { "action": "execute_script", "script": "document.querySelector('button[title=\"切换主题\"]')?.click(); return true;" },
+  { "action": "wait", "duration": 500 },
+  { "action": "execute_script", "script": "return document.documentElement.className;" },
   { "action": "assert_result_changed", "from": "stored:before" }
 ]
 ```

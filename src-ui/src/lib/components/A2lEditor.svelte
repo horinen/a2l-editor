@@ -9,7 +9,8 @@
     refreshRules, refreshConversionData, isProtectedConversion, conversionTypeLabel
   } from '$lib/conversionRules';
   import type { ConversionTarget } from '$lib/conversionRules';
-  import type { A2lVariable, A2lVariableEdit } from '$lib/types';
+  import { applyByteOrder, byteOrderLabel } from '$lib/byteOrder';
+  import type { A2lVariable, A2lVariableEdit, Endianness } from '$lib/types';
   import EditRuleDialog from './EditRuleDialog.svelte';
 
   const A2L_TYPES = ['UBYTE', 'SBYTE', 'UWORD', 'SWORD', 'ULONG', 'SLONG', 'A_UINT64', 'A_INT64', 'FLOAT32_IEEE', 'FLOAT64_IEEE'];
@@ -51,15 +52,20 @@
     name: string;
     address: string;
     data_type: string;
+    byte_order: Endianness;
     bit_mask: string;
-  }>({ name: '', address: '', data_type: '', bit_mask: '' });
+  }>({ name: '', address: '', data_type: '', byte_order: 'little', bit_mask: '' });
 
   let originalValues = $state<{
     name: string;
     address: string;
     data_type: string;
+    byte_order: Endianness;
     bit_mask: string;
   } | null>(null);
+
+  /** 当前变量块里是否显式写了 BYTE_ORDER；没写时生效值来自 A2L 的默认 */
+  let originalByteOrderExplicit = $state(true);
 
   let originalConversion = $state<ConversionState | null>(null);
 
@@ -75,7 +81,13 @@
   let selectVal = $state('');
 
   let editingRule = $state<string | null>(null);
-  let isSaving = $state(false);
+
+  /** 正在进行哪种保存：转换设置还是字节序。两者共用，避免同时写文件 */
+  let savingKind = $state<'conversion' | 'byteOrder' | ''>('');
+  let isSaving = $derived(savingKind !== '');
+
+  // 批量改字节序：和转换设置分开保存，互不影响
+  let batchByteOrder = $state<Endianness | ''>('');
 
   let selectedVariables = $derived.by(() => {
     const byName = new Map<string, A2lVariable>($a2lVariables.map((v) => [v.name, v]));
@@ -102,8 +114,21 @@
 
     const address = v.address || '';
     const bitMask = v.bit_mask || getDefaultBitMask(v.data_type);
-    editBuffer = { name: v.name, address, data_type: v.data_type, bit_mask: bitMask };
-    originalValues = { name: v.name, address, data_type: v.data_type, bit_mask: bitMask };
+    editBuffer = {
+      name: v.name,
+      address,
+      data_type: v.data_type,
+      byte_order: v.byte_order,
+      bit_mask: bitMask,
+    };
+    originalValues = {
+      name: v.name,
+      address,
+      data_type: v.data_type,
+      byte_order: v.byte_order,
+      bit_mask: bitMask,
+    };
+    originalByteOrderExplicit = v.byte_order_explicit;
 
     // 依赖规则列表：列表加载完后按最新结果重新还原
     const on = v.compu_type === 'LINEAR' && v.f != null && v.offset != null;
@@ -147,6 +172,7 @@
     if ($a2lSelectedNames.size > 1) {
       batchMode = 'linear';
       resetPicker();
+      batchByteOrder = '';
     }
   });
 
@@ -176,6 +202,7 @@
       editBuffer.name !== originalValues.name ||
       editBuffer.address !== originalValues.address ||
       editBuffer.data_type !== originalValues.data_type ||
+      editBuffer.byte_order !== originalValues.byte_order ||
       editBuffer.bit_mask !== originalValues.bit_mask
     )
   );
@@ -194,6 +221,13 @@
     }
     return { total: selectedVariables.length, linear, readOnly };
   });
+
+  /** 选中的变量里，改成所选字节序后真正会变的有几个 */
+  let batchByteOrderTargets = $derived(
+    batchByteOrder === ''
+      ? 0
+      : selectedVariables.filter((v) => v.byte_order !== batchByteOrder).length
+  );
 
   let canSave = $derived.by(() => {
     if (isSaving) return false;
@@ -245,7 +279,7 @@
       originalName: originalValues.name,
     };
 
-    isSaving = true;
+    savingKind = 'conversion';
     statusMessage.set('⏳ 正在保存...');
 
     try {
@@ -260,6 +294,7 @@
       if (editBuffer.name !== originalValues.name) change.name = editBuffer.name;
       if (editBuffer.address !== originalValues.address) change.address = editBuffer.address;
       if (editBuffer.data_type !== originalValues.data_type) change.data_type = editBuffer.data_type;
+      if (editBuffer.byte_order !== originalValues.byte_order) change.byte_order = editBuffer.byte_order;
       if (editBuffer.bit_mask !== originalValues.bit_mask) change.bit_mask = editBuffer.bit_mask;
 
       await saveA2lChanges([change]);
@@ -269,13 +304,13 @@
       statusMessage.set(`❌ 保存失败: ${e}`);
     }
 
-    isSaving = false;
+    savingKind = '';
   }
 
   async function handleBatchSave() {
     if (!canSave || isSaving) return;
 
-    isSaving = true;
+    savingKind = 'conversion';
     statusMessage.set('⏳ 正在保存...');
 
     try {
@@ -296,7 +331,31 @@
       statusMessage.set(`❌ 保存失败: ${e}`);
     }
 
-    isSaving = false;
+    savingKind = '';
+  }
+
+  async function handleBatchByteOrder() {
+    const target = batchByteOrder;
+    if (target === '' || batchByteOrderTargets === 0 || isSaving) return;
+
+    savingKind = 'byteOrder';
+    statusMessage.set('⏳ 正在保存...');
+
+    try {
+      const { applied, skipped } = await applyByteOrder(
+        selectedVariables.map((v) => v.name),
+        target
+      );
+      statusMessage.set(
+        `✅ 已把 ${applied} 个变量设为${byteOrderLabel(target)}${skipped > 0 ? `（另有 ${skipped} 个本来就是）` : ''}`
+      );
+      // 处理完这一批后回到未选择，按钮随之变灰
+      batchByteOrder = '';
+    } catch (e) {
+      statusMessage.set(`❌ 保存失败: ${e}`);
+    }
+
+    savingKind = '';
   }
 </script>
 
@@ -430,6 +489,13 @@
         </select>
       </label>
       <label>
+        <span class="field-label">字节序</span>
+        <select bind:value={editBuffer.byte_order} class="field-select" disabled={isSaving}>
+          <option value="little">小端</option>
+          <option value="big">大端</option>
+        </select>
+      </label>
+      <label>
         <span class="field-label">BIT_MASK</span>
         <input
           type="text"
@@ -440,6 +506,9 @@
         />
       </label>
     </div>
+    {#if !originalByteOrderExplicit}
+      <p class="hint-text">字节序没有显式写在变量块里，当前按 A2L 的默认显示；改动并保存后才写入 BYTE_ORDER</p>
+    {/if}
 
     <div class="section-divider">
       <span class="section-label">线性转换 (COMPU_METHOD)</span>
@@ -522,13 +591,40 @@
         onclick={handleBatchSave}
         disabled={!canSave || isSaving}
       >
-        {#if isSaving}
+        {#if savingKind === 'conversion'}
           保存中...
         {:else}
           💾 保存
         {/if}
       </button>
     </div>
+
+    <div class="section-divider">
+      <span class="section-label">字节序 (BYTE_ORDER)</span>
+    </div>
+
+    <div class="editor-row byte-order-row">
+      <label>
+        <span class="field-label">字节序</span>
+        <select class="field-select" bind:value={batchByteOrder} disabled={isSaving}>
+          <option value="">— 选择 —</option>
+          <option value="little">小端</option>
+          <option value="big">大端</option>
+        </select>
+      </label>
+      <button
+        class="btn"
+        onclick={handleBatchByteOrder}
+        disabled={batchByteOrderTargets === 0 || isSaving}
+      >
+        {#if savingKind === 'byteOrder'}
+          应用中...
+        {:else}
+          应用到选中变量
+        {/if}
+      </button>
+    </div>
+    <p class="notice">只写入 BYTE_ORDER，BIT_MASK 等其他属性不动；已经是所选字节序的变量跳过。</p>
   </div>
 {:else}
   <div class="editor placeholder">
@@ -599,6 +695,11 @@
     display: flex;
     align-items: center;
     gap: 6px;
+  }
+
+  /* 批量改字节序：下拉框不撑满整行，按钮跟在后面 */
+  .editor-row.byte-order-row label {
+    flex: 0 1 260px;
   }
 
   .field-label {

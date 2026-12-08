@@ -187,6 +187,7 @@ impl std::fmt::Display for TypeKind {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Endianness {
     Little,
     Big,
@@ -195,6 +196,25 @@ pub enum Endianness {
 impl Default for Endianness {
     fn default() -> Self {
         Endianness::Little
+    }
+}
+
+impl Endianness {
+    /// A2L 里 BYTE_ORDER 关键字的值：新旧拼写都认，认不出为 None
+    pub fn from_byte_order_keyword(keyword: &str) -> Option<Self> {
+        match keyword.trim().to_ascii_uppercase().as_str() {
+            "MSB_LAST" | "LITTLE_ENDIAN" => Some(Endianness::Little),
+            "MSB_FIRST" | "BIG_ENDIAN" => Some(Endianness::Big),
+            _ => None,
+        }
+    }
+
+    /// 写入 A2L 的 BYTE_ORDER 值，统一用旧拼写
+    pub fn byte_order_keyword(self) -> &'static str {
+        match self {
+            Endianness::Little => "MSB_LAST",
+            Endianness::Big => "MSB_FIRST",
+        }
     }
 }
 
@@ -444,5 +464,50 @@ impl A2lEntryStore {
 impl Default for A2lEntryStore {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn byte_order_keyword_accepts_both_spellings() {
+        assert_eq!(
+            Endianness::from_byte_order_keyword("MSB_LAST"),
+            Some(Endianness::Little)
+        );
+        assert_eq!(
+            Endianness::from_byte_order_keyword("LITTLE_ENDIAN"),
+            Some(Endianness::Little)
+        );
+        assert_eq!(
+            Endianness::from_byte_order_keyword("msb_first"),
+            Some(Endianness::Big)
+        );
+        assert_eq!(
+            Endianness::from_byte_order_keyword("BIG_ENDIAN"),
+            Some(Endianness::Big)
+        );
+        assert_eq!(Endianness::from_byte_order_keyword("FOO"), None);
+    }
+
+    #[test]
+    fn byte_order_is_written_with_legacy_spelling() {
+        assert_eq!(Endianness::Little.byte_order_keyword(), "MSB_LAST");
+        assert_eq!(Endianness::Big.byte_order_keyword(), "MSB_FIRST");
+    }
+
+    #[test]
+    fn endianness_serializes_as_lowercase() {
+        // 前端和 Tauri 命令参数都用 little / big
+        assert_eq!(
+            serde_json::to_string(&Endianness::Big).unwrap(),
+            "\"big\""
+        );
+        assert_eq!(
+            serde_json::from_str::<Endianness>("\"little\"").unwrap(),
+            Endianness::Little
+        );
     }
 }

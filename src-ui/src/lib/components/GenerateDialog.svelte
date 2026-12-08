@@ -1,6 +1,7 @@
 <script lang="ts">
   import { showGenerateDialog, generateDialogNotice, elfPath, elfFileName, elfTotalCount, packagePath, statusMessage, isLoading, elfEntries } from '$lib/stores';
   import { generatePackage, searchElfEntries } from '$lib/commands';
+  import { withByteOrderHint } from '$lib/byteOrder';
   import { open, save } from '@tauri-apps/plugin-dialog';
   import { fly } from 'svelte/transition';
 
@@ -14,14 +15,19 @@
 
     try {
       const result = await generatePackage($elfPath, customPath || undefined);
-      elfTotalCount.set(result.entry_count);
+      elfTotalCount.set(result.meta.entry_count);
       packagePath.set(customPath || $elfPath + '.a2ldata');
 
       // 加载变量
       const entries = await searchElfEntries('', 0, 10000);
       elfEntries.set(entries);
 
-      statusMessage.set(`✅ 数据包生成成功，已加载 ${result.entry_count} 个条目`);
+      statusMessage.set(
+        withByteOrderHint(
+          `✅ 数据包生成成功，已加载 ${result.meta.entry_count} 个条目`,
+          result.byte_order_mismatch
+        )
+      );
     } catch (e) {
       statusMessage.set(`❌ 生成失败: ${e}`);
     }

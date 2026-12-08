@@ -13,7 +13,6 @@
     "导出到 A2L",
     "删除变量",
     "保存变更",
-    "字节序切换",
     "主题切换",
     "剪贴板操作"
   ],
@@ -27,8 +26,7 @@
     "search_a2l_variables",
     "export_entries",
     "delete_variables",
-    "save_a2l_changes",
-    "set_endianness"
+    "save_a2l_changes"
   ],
   "test_suites": [
     {
@@ -40,13 +38,13 @@
     {
       "name": "tauri_commands",
       "priority": "high",
-      "cases": 6,
+      "cases": 3,
       "description": "Tauri 命令调用验证"
     },
     {
       "name": "ui_interactions",
       "priority": "high",
-      "cases": 8,
+      "cases": 7,
       "description": "UI 组件交互测试"
     },
     {
@@ -68,5 +66,5 @@
       "description": "长时间操作测试（不可跳过）"
     }
   ],
-  "total_cases": 24
+  "total_cases": 20
 }
