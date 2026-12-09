@@ -35,11 +35,10 @@ Thumbs.db
 .ai-testing/final-report.md
 .ai-testing/*.py
 
-# Tauri Driver Test - 只提交 lib/ 目录
-.tauri-driver-test/*
-!.tauri-driver-test/lib/
+# Tauri Driver Test - 整个目录不入库：用例里有样件的真实标识符和本机路径，在目录里单独用私有仓库管理
+.tauri-driver-test/
 
-# Temp
+# 样件（客户的 ELF / A2L / map），永不入库
 temp/
 
 # AI 工作记忆

@@ -152,12 +152,12 @@
 
 ### 关键场景
 
-- `Cdd_TLE918X_FaultDebInfo`：nested bitfield struct array。
-- `Cdd_WheelSpeed_Fault`：二维 bitfield struct array。
-- `Cdd_L9388_WssFaultIdConfigs`：const 二维 enum array。
-- `Dem_Cfg_StatusData.EventStatus`：volatile array。
-- `Cdd_L9388_FaultDebInfo`：bitfield container sharing。
-- `Cdd_L9388_SFR_RX.EXCEPTIONS_CH0_5`：跨字节 bitfield。
+- `Cdd_Dev_FaultDebInfo`：nested bitfield struct array。
+- `Cdd_Wheel_Fault`：二维 bitfield struct array。
+- `Cdd_Drv_FaultIdConfigs`：const 二维 enum array。
+- `Dem_Cfg_ExampleData.EventStatus`：volatile array。
+- `Cdd_Drv_FaultDebInfo`：bitfield container sharing。
+- `Cdd_Drv_SFR_RX.EXCEPTIONS_CHX`：跨字节 bitfield。
 
 ### 验收标准
 

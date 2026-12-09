@@ -51,13 +51,13 @@
 ```
 输入:
   global_variables: [
-    DwarfVariable { name: "Cdd_L9388_SFR_RX", address: 0x70027000, type_offset: 0x2847 }
-    DwarfVariable { name: "Cdd_L9388_FaultDebInfo", address: 0x70027300, type_offset: 0x15A0 }
+    DwarfVariable { name: "Cdd_Drv_SFR_RX", address: 0x70027000, type_offset: 0x2847 }
+    DwarfVariable { name: "Cdd_Drv_FaultDebInfo", address: 0x70027300, type_offset: 0x15A0 }
     ...
   ]
 
   type_cache: {
-    0x2847 → TypeInfo { name: "Cdd_L9388_Register_Type", size: 620, kind: Struct, ... }
+    0x2847 → TypeInfo { name: "Cdd_Drv_Register_Type", size: 620, kind: Struct, ... }
     0x15A0 → TypeInfo { name: "...", size: 12, kind: Array, ... }
     ...
  }
@@ -72,8 +72,8 @@
 
 输出:
   Vec<Variable> [
-    Variable { name: "Cdd_L9388_FaultDebInfo", address: 0x70027300, size: 12, ... },
-    Variable { name: "Cdd_L9388_SFR_RX", address: 0x70027000, size: 620, ... },
+    Variable { name: "Cdd_Drv_FaultDebInfo", address: 0x70027300, size: 12, ... },
+    Variable { name: "Cdd_Drv_SFR_RX", address: 0x70027000, size: 620, ... },
     ...
   ]
 ```
@@ -146,12 +146,12 @@ pub struct Variable {
 
 ```
 global_variables: [
-    DwarfVariable { name: "Cdd_L9388_SFR_RX", address: 0x70027000, type_offset: 0x2847 },
-    DwarfVariable { name: "Cdd_L9388_FaultDebInfo", address: 0x70027300, type_offset: 0x15A0 },
+    DwarfVariable { name: "Cdd_Drv_SFR_RX", address: 0x70027000, type_offset: 0x2847 },
+    DwarfVariable { name: "Cdd_Drv_FaultDebInfo", address: 0x70027300, type_offset: 0x15A0 },
 ]
 
 type_cache: {
-    0x2847 → TypeInfo { name: "Cdd_L9388_Register_Type", size: 620, kind: Struct, ... },
+    0x2847 → TypeInfo { name: "Cdd_Drv_Register_Type", size: 620, kind: Struct, ... },
     0x15A0 → TypeInfo { name: "Cdd_L9388_FaultDebArrayType", size: 12, kind: Array, ... },
 }
 ```
@@ -161,17 +161,17 @@ type_cache: {
 ```rust
 vec![
     Variable {
-        name: "Cdd_L9388_FaultDebInfo",
+        name: "Cdd_Drv_FaultDebInfo",
         address: 0x70027300,
         size: 12,
         type_name: "Cdd_L9388_FaultDebArrayType",
         type_info: TypeInfo { /* 完整的 Array 类型，包含元素类型、维度等 */ },
     },
     Variable {
-        name: "Cdd_L9388_SFR_RX",
+        name: "Cdd_Drv_SFR_RX",
         address: 0x70027000,
         size: 620,
-        type_name: "Cdd_L9388_Register_Type",
+        type_name: "Cdd_Drv_Register_Type",
         type_info: TypeInfo { /* 完整的 Struct 类型，包含所有成员、已规范化的 bit_offset */ },
     },
 ]

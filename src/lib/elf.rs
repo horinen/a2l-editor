@@ -857,18 +857,15 @@ mod tests {
             TypeInfo::array_type("const array[4]".to_string(), 24, inner, vec![4], 0x30);
         const_outer.kind = TypeKind::Array;
 
-        let store = expand_single("Cdd_L9388_WssFaultIdConfigs", 0x801F18AB, const_outer);
+        let store = expand_single("Cdd_Drv_FaultIdConfigs", 0x801F18AB, const_outer);
 
         assert_eq!(store.len(), 24);
-        assert_eq!(
-            store.entries[0].full_name,
-            "Cdd_L9388_WssFaultIdConfigs._0_._0_"
-        );
+        assert_eq!(store.entries[0].full_name, "Cdd_Drv_FaultIdConfigs._0_._0_");
         assert_eq!(store.entries[0].address, 0x801F18AB);
         assert_eq!(store.entries[0].size, 1);
         assert_eq!(
             store.entries[23].full_name,
-            "Cdd_L9388_WssFaultIdConfigs._3_._5_"
+            "Cdd_Drv_FaultIdConfigs._3_._5_"
         );
         assert_eq!(store.entries[23].address, 0x801F18C2);
     }
@@ -876,30 +873,30 @@ mod tests {
     #[test]
     fn expands_bitfield_struct_array_with_container_and_members() {
         let value = StructMember::new(
-            "FltDebValue".to_string(),
+            "ExampleDebValue".to_string(),
             0,
             "unsigned short int".to_string(),
             2,
         )
         .with_bitfield(0, 14, true);
         let status = StructMember::new(
-            "CurrentDebStatus".to_string(),
+            "ExampleDebStatus".to_string(),
             1,
             "unsigned char".to_string(),
             1,
         )
         .with_bitfield(14, 2, true);
-        let elem = TypeInfo::struct_type("FaultDebounce".to_string(), 2, vec![value, status], 0x40);
+        let elem = TypeInfo::struct_type("FaultDebState".to_string(), 2, vec![value, status], 0x40);
         let array = TypeInfo::array_type("array[2]".to_string(), 4, elem, vec![2], 0x50);
 
         let store = expand_single("Fault", 0x2000, array);
 
         assert_eq!(store.len(), 6);
         assert_eq!(store.entries[0].full_name, "Fault._0_");
-        assert_eq!(store.entries[1].full_name, "Fault._0_.FltDebValue");
+        assert_eq!(store.entries[1].full_name, "Fault._0_.ExampleDebValue");
         assert_eq!(store.entries[1].bit_offset, Some(0));
         assert_eq!(store.entries[1].bit_size, Some(14));
-        assert_eq!(store.entries[2].full_name, "Fault._0_.CurrentDebStatus");
+        assert_eq!(store.entries[2].full_name, "Fault._0_.ExampleDebStatus");
         assert_eq!(store.entries[2].bit_offset, Some(14));
         assert_eq!(store.entries[3].full_name, "Fault._1_");
         assert_eq!(store.entries[3].address, 0x2002);
@@ -917,25 +914,25 @@ mod tests {
         };
         let members = vec![
             header,
-            flag("SuppPosResponsAllowed", 104),
-            flag("AllowedInDefaultSession", 105),
-            flag("SecurityAccessNeeded", 108),
+            flag("FlagPosResponse", 104),
+            flag("FlagDefaultSession", 105),
+            flag("FlagSecurityAccess", 108),
         ];
         let elem = TypeInfo::struct_type("DcmService".to_string(), 14, members, 0x40);
         let array = TypeInfo::array_type("array[2]".to_string(), 28, elem, vec![2], 0x50);
 
         let store = expand_single("Srv", 0x1000, array);
 
-        let e = store.get_by_name("Srv._0_.SecurityAccessNeeded").unwrap();
+        let e = store.get_by_name("Srv._0_.FlagSecurityAccess").unwrap();
         assert_eq!(e.address, 0x1000 + 13);
         assert_eq!(e.size, 1);
         assert_eq!(e.bit_offset, Some(108 - 13 * 8));
         assert_eq!(e.symbol_link_offset, Some(13));
 
-        let e2 = store.get_by_name("Srv._0_.SuppPosResponsAllowed").unwrap();
+        let e2 = store.get_by_name("Srv._0_.FlagPosResponse").unwrap();
         assert_eq!(e2.bit_offset, Some(0));
 
-        let e3 = store.get_by_name("Srv._1_.SecurityAccessNeeded").unwrap();
+        let e3 = store.get_by_name("Srv._1_.FlagSecurityAccess").unwrap();
         assert_eq!(e3.address, 0x1000 + 14 + 13);
         assert_eq!(e3.bit_offset, Some(4));
     }
@@ -985,7 +982,7 @@ mod tests {
 
     #[test]
     fn reanchors_bitfield_beyond_8byte_container() {
-        // 12 字节位域组（FunDegrad 场景）：前 8 字节内字段沿用容器窗口 A_UINT64，
+        // 12 字节位域组（功能降级 场景）：前 8 字节内字段沿用容器窗口 A_UINT64，
         // 超出部分重锚定到字段自身字节，BIT_MASK 回到字节内
         let mk = |name: String, abs: usize| {
             StructMember::new(name, abs / 8, "unsigned char".to_string(), 1)
@@ -1017,47 +1014,41 @@ mod tests {
     #[test]
     fn expands_nested_bitfield_struct_array_with_containers_and_members() {
         let value = StructMember::new(
-            "FltDebValue".to_string(),
+            "ExampleDebValue".to_string(),
             0,
             "unsigned short int".to_string(),
             2,
         )
         .with_bitfield(0, 14, true);
         let status = StructMember::new(
-            "CurrentDebStatus".to_string(),
+            "ExampleDebStatus".to_string(),
             1,
             "unsigned char".to_string(),
             1,
         )
         .with_bitfield(14, 2, true);
-        let elem = TypeInfo::struct_type("FaultDebounce".to_string(), 2, vec![value, status], 0x40);
+        let elem = TypeInfo::struct_type("FaultDebState".to_string(), 2, vec![value, status], 0x40);
         let inner = TypeInfo::array_type("array[23]".to_string(), 46, elem, vec![23], 0x50);
         let outer = TypeInfo::array_type("array[1]".to_string(), 46, inner, vec![1], 0x60);
 
-        let store = expand_single("Cdd_TLE918X_FaultDebInfo", 0x7000, outer);
+        let store = expand_single("Cdd_Dev_FaultDebInfo", 0x7000, outer);
 
         assert_eq!(store.len(), 69);
-        assert_eq!(
-            store.entries[0].full_name,
-            "Cdd_TLE918X_FaultDebInfo._0_._0_"
-        );
+        assert_eq!(store.entries[0].full_name, "Cdd_Dev_FaultDebInfo._0_._0_");
         assert_eq!(store.entries[0].address, 0x7000);
         assert_eq!(
             store.entries[1].full_name,
-            "Cdd_TLE918X_FaultDebInfo._0_._0_.FltDebValue"
+            "Cdd_Dev_FaultDebInfo._0_._0_.ExampleDebValue"
         );
         assert_eq!(
             store.entries[2].full_name,
-            "Cdd_TLE918X_FaultDebInfo._0_._0_.CurrentDebStatus"
+            "Cdd_Dev_FaultDebInfo._0_._0_.ExampleDebStatus"
         );
-        assert_eq!(
-            store.entries[66].full_name,
-            "Cdd_TLE918X_FaultDebInfo._0_._22_"
-        );
+        assert_eq!(store.entries[66].full_name, "Cdd_Dev_FaultDebInfo._0_._22_");
         assert_eq!(store.entries[66].address, 0x702C);
         assert_eq!(
             store.entries[68].full_name,
-            "Cdd_TLE918X_FaultDebInfo._0_._22_.CurrentDebStatus"
+            "Cdd_Dev_FaultDebInfo._0_._22_.ExampleDebStatus"
         );
     }
 

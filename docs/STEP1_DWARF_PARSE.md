@@ -140,7 +140,7 @@ StructMember {
 
 ### name 字段的确认结论
 
-typedef 节点解析后，**保留 typedef 自己的名字**（如 `LibsFltDeb_DebStatusType`），不透传目标类型的名字。
+typedef 节点解析后，**保留 typedef 自己的名字**（如 `FltDeb_StatusType`），不透传目标类型的名字。
 
 理由：
 - 下游做类型推断用的是 `size` + `encoding`（通过 `infer_a2l_type_from_encoding()`），不依赖 name
@@ -199,7 +199,7 @@ LSB 位置 = type_size*8 - bit_offset - bit_size
 
 ### 示例
 
-**OPEN_LOAD（Cdd_L9388_SFR_RX 内部位域）：**
+**FAULT_OPEN（Cdd_Drv_SFR_RX 内部位域）：**
 
 ```
 member.offset     = 1       // 字节偏移
@@ -212,7 +212,7 @@ member.type_size  = 1       // uint8 存储单元
 替换后: member.bit_offset = 11
 ```
 
-**FltDebValue（LibsFltDeb_DebHandleInfoType）：**
+**ExampleDebValue（FltDeb_HandleInfoType）：**
 
 ```
 member.offset     = 0
@@ -256,7 +256,7 @@ member.type_size  = 2       // uint16 存储单元
 
 ```
 Vec<DwarfVariable> {
-    name: "Cdd_L9388_SFR_RX",        // ELF 全局变量名
+    name: "Cdd_Drv_SFR_RX",        // ELF 全局变量名
     address: 0x70027000,              // 绝对内存地址
     type_offset: 0x2847,              // → type_cache[0x2847] 拿到完整 TypeInfo
 }
@@ -279,17 +279,17 @@ typedef/const/volatile 等中间节点**保留在 type_cache 中**，内容已�
 ## 七、具体示例：type_cache 中一条 struct 记录
 
 ```rust
-// typedef struct { uint16 FltDebValue:14; LibsFltDeb_DebStatusType CurrentDebStatus:2; }
-// LibsFltDeb_DebHandleInfoType;
+// typedef struct { uint16 ExampleDebValue:14; FltDeb_StatusType ExampleDebStatus:2; }
+// FltDeb_HandleInfoType;
 
 type_cache[0x1523] = TypeInfo {
-    name: "LibsFltDeb_DebHandleInfoType",
+    name: "FltDeb_HandleInfoType",
     size: 2,
     kind: Struct,
     encoding: Unsigned,
     members: [
         StructMember {
-            name: "FltDebValue",
+            name: "ExampleDebValue",
             offset: 0,
             type_name: "uint16",
             type_size: 2,
@@ -297,9 +297,9 @@ type_cache[0x1523] = TypeInfo {
             bit_size: Some(14),
         },
         StructMember {
-            name: "CurrentDebStatus",
+            name: "ExampleDebStatus",
             offset: 0,              // 同一容器，字节偏移相同
-            type_name: "LibsFltDeb_DebStatusType",  // typedef 名，非 uint8
+            type_name: "FltDeb_StatusType",  // typedef 名，非 uint8
             type_size: 2,           // 已从目标类型复制（uint16 的 size）
             bit_offset: Some(14),   // 绝对 LSB: 紧接上一个位域
             bit_size: Some(2),

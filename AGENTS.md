@@ -34,6 +34,12 @@ cargo build -p a2l-editor-tauri --no-default-features      # 桌面程序入口�
 cd src-ui && npm run check                                 # Svelte 类型检查（svelte-check）
 ```
 
+提交前钩子 `.githooks/pre-commit` 会拦下本机路径、邮箱、密钥和样件里的真实标识符。每个克隆要先启用一次：
+
+```bash
+git config core.hooksPath .githooks
+```
+
 ### Linux 系统依赖
 
 ```bash
@@ -99,6 +105,8 @@ Tauri 命令定义在 `src-tauri/src/commands.rs`，前端调用在 `src-ui/src/
 - **`CompuMethodPanel.svelte`** 没有入口，是未启用的旧面板；转换规则的日常操作走 `A2lEditor.svelte`
 - **A2L 列表是后端搜索的一窗结果**：搜索、排序在后端做，前端 `a2lVariables` 里只有排在前面的一窗（`A2L_LIST_WINDOW`，10000 条），不是文件里的全部变量。界面各处刷新列表统一走 `reloadA2lList()` / `runA2lSearch()`，按名字取变量详情（编辑区、批量设置、复制地址、Excel 导入）走 `ensureVariableDetails()`，都在 `src-ui/src/lib/a2lList.ts`。不要写 `searchA2lVariables('', 0, N)` 再当成全量用，v0.3.12 及之前就是这样把第 10001 个以后的变量弄丢的
 - **A2L 列表的字典序**在核心库 `cmp_identifier`：`_` < `.` < 数字 < 字母（不分大小写），小写在前。这是 ICU 根排序对 ASCII 标识符的顺序，和界面原先 `localeCompare` 的结果一致；Rust 的字节序会把小写开头的名字整体排到最后，不能直接用 `str::cmp`
+- **这是公开仓库，样件的真实标识符和本机路径不能入库**。样件（`temp/` 下的客户 ELF / A2L / map）里的变量名、类型名、成员名、函数名、源文件名、项目代号，都不要写进代码、注释、文档和单元测试，举例一律用编造的名字；带用户名的主目录绝对路径（home 目录、Users 目录下的那种）也不写。提交前钩子会拿样件现生成词表来比对暂存内容，报了通用词的误报就加进 `.githooks/identifier-allowlist.txt`，本机特有的词写在 `.git/info/sensitive-extra.txt`
+- **e2e 测试资产不入库**：`.tauri-driver-test/` 整个目录被忽略，里面的用例带着样件的真实名字和本机路径。目录本身是一个独立的私有仓库（目前不挂远端），用例、执行器、样例准备脚本的改动都在那个仓库里提交
 - `src-ui/vite.test.config.ts` 用于 tauri-driver 测试时 mock Tauri API，非日常开发使用
 
 ## Tauri 命令参考

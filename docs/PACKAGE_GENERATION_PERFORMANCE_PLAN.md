@@ -45,7 +45,7 @@
 测量命令：
 
 ```bash
-cargo run --bin a2l-cli -- entries temp/test.elf "Dem_Cfg_StatusData.EventStatus" -n 5 --a2l
+cargo run --bin a2l-cli -- entries temp/test.elf "Dem_Cfg_ExampleData.EventStatus" -n 5 --a2l
 ```
 
 首次生成输出已在 CLI 中打印 `=== 首次生成耗时分布 ===`，仅在缺少数据包、实际执行深度解析并保存 `.a2ldata` 时出现；已有数据包加载路径不打印该诊断信息。
@@ -64,7 +64,7 @@ cargo run --bin a2l-cli -- entries temp/test.elf "Dem_Cfg_StatusData.EventStatus
 - 生成总计: 82.765 s
 - 计数: 类型 2500273, DWARF 变量 15233, 有效变量 15213, A2L 条目 253005
 
-验收查询结果：总条目数 253005，`Dem_Cfg_StatusData.EventStatus` 匹配 323 条。
+验收查询结果：总条目数 253005，`Dem_Cfg_ExampleData.EventStatus` 匹配 323 条。
 
 初步结论：瓶颈主要在 `TypeResolver`，其次是 DWARF DIE 遍历；A2L entry 展开和数据包写盘占比很低。下一步若继续优化，应优先验证 resolver offset memo cache 的收益和正确性风险，同时留意 5 秒级 `type_cache` clone 成本。
 
@@ -86,7 +86,7 @@ cargo run --bin a2l-cli -- entries temp/test.elf "Dem_Cfg_StatusData.EventStatus
 - 解析小计: 76.787 s
 - 生成总计: 77.829 s
 
-验收查询结果保持不变：总条目数 253005，`Dem_Cfg_StatusData.EventStatus` 匹配 323 条。
+验收查询结果保持不变：总条目数 253005，`Dem_Cfg_ExampleData.EventStatus` 匹配 323 条。
 
 下一步瓶颈仍然是 `TypeResolver` 和 DWARF DIE 遍历。resolver 优化需要更细的调用计数或按子阶段耗时统计，不能直接假设简单 offset memo 有收益。
 
@@ -123,7 +123,7 @@ cargo run --bin a2l-cli -- entries temp/test.elf "Dem_Cfg_StatusData.EventStatus
 - 解析小计: 59.096 s
 - 生成总计: 60.119 s
 
-验收查询结果保持不变：总条目数 253005，`Dem_Cfg_StatusData.EventStatus` 匹配 323 条。
+验收查询结果保持不变：总条目数 253005，`Dem_Cfg_ExampleData.EventStatus` 匹配 323 条。
 
 下一步热点变为 DWARF DIE 遍历约 31 s、member types 约 18 s、alias chains 约 8 s。
 
@@ -186,7 +186,7 @@ cargo run --bin a2l-cli -- entries temp/test.elf "Dem_Cfg_StatusData.EventStatus
 - 解析小计: 45.793 s
 - 生成总计: 46.852 s
 
-验收查询结果保持不变：总条目数 253005，`Dem_Cfg_StatusData.EventStatus` 匹配 323 条。
+验收查询结果保持不变：总条目数 253005，`Dem_Cfg_ExampleData.EventStatus` 匹配 323 条。
 
 ### Member type 写回表去除优化记录
 
@@ -207,7 +207,7 @@ cargo run --bin a2l-cli -- entries temp/test.elf "Dem_Cfg_StatusData.EventStatus
 - 解析小计: 41.110 s
 - 生成总计: 42.195 s
 
-验收查询结果保持不变：总条目数 253005，`Dem_Cfg_StatusData.EventStatus` 匹配 323 条。
+验收查询结果保持不变：总条目数 253005，`Dem_Cfg_ExampleData.EventStatus` 匹配 323 条。
 
 ### Resolver recursion stack Vec optimization record
 
@@ -228,7 +228,7 @@ Optimized real ELF result:
 - parse subtotal: 38.166 s
 - generation total: 39.207 s
 
-Validation result unchanged: total entries 253005, `Dem_Cfg_StatusData.EventStatus` matches 323 entries.
+Validation result unchanged: total entries 253005, `Dem_Cfg_ExampleData.EventStatus` matches 323 entries.
 
 ### Member type direct cache read optimization record
 
@@ -249,7 +249,7 @@ Optimized real ELF result:
 - parse subtotal: 35.866 s
 - generation total: 36.866 s
 
-Validation result unchanged: total entries 253005, `Dem_Cfg_StatusData.EventStatus` matches 323 entries.
+Validation result unchanged: total entries 253005, `Dem_Cfg_ExampleData.EventStatus` matches 323 entries.
 
 ### Member temporary type name allocation optimization record
 
@@ -270,7 +270,7 @@ Optimized real ELF result:
 - parse subtotal: 33.606 s
 - generation total: 34.651 s
 
-Validation result unchanged: total entries 253005, `Dem_Cfg_StatusData.EventStatus` matches 323 entries.
+Validation result unchanged: total entries 253005, `Dem_Cfg_ExampleData.EventStatus` matches 323 entries.
 
 ### max_stack_depth update relocation negative record
 
@@ -284,7 +284,7 @@ Real ELF result for the reverted attempt:
 - parse subtotal: 34.417 s
 - generation total: 35.499 s
 
-Validation result remained correct: total entries 253005, `Dem_Cfg_StatusData.EventStatus` matches 323 entries. Because it did not improve the 34.651 s baseline, the code change was reverted and only this negative result is retained.
+Validation result remained correct: total entries 253005, `Dem_Cfg_ExampleData.EventStatus` matches 323 entries. Because it did not improve the 34.651 s baseline, the code change was reverted and only this negative result is retained.
 
 ### UTF-8 name fast path negative record
 
@@ -298,7 +298,7 @@ Real ELF result for the reverted attempt:
 - parse subtotal: 37.119 s
 - generation total: 38.181 s
 
-Validation result remained correct: total entries 253005, `Dem_Cfg_StatusData.EventStatus` matches 323 entries. Because it was much slower than the 34.651 s baseline, the code change was reverted and only this negative result is retained.
+Validation result remained correct: total entries 253005, `Dem_Cfg_ExampleData.EventStatus` matches 323 entries. Because it was much slower than the 34.651 s baseline, the code change was reverted and only this negative result is retained.
 
 ### 当前最终基线
 
@@ -314,7 +314,7 @@ Validation result remained correct: total entries 253005, `Dem_Cfg_StatusData.Ev
 - 解析小计: 33.606 s
 - 生成总计: 34.651 s
 
-验收查询结果保持不变：总条目数 253005，`Dem_Cfg_StatusData.EventStatus` 匹配 323 条。
+验收查询结果保持不变：总条目数 253005，`Dem_Cfg_ExampleData.EventStatus` 匹配 323 条。
 
 继续优化空间判断：剩余热点主要是 `TypeResolver` 的 member types 约 8.9 s、alias chains 约 6.1 s，以及 DWARF DIE 遍历约 16.6 s。进一步压缩需要更深层的类型模型/字符串所有权/alias 链解析语义调整，风险明显高于本轮保留的局部优化；本轮停止继续修改，保留已验证收益明确的改动。
 

@@ -1688,7 +1688,7 @@ mod tests {
         let array_offset = 0x40;
 
         let member = StructMember::new(
-            "FltDebValue".to_string(),
+            "ExampleDebValue".to_string(),
             0,
             "unsigned short int".to_string(),
             2,
@@ -1696,7 +1696,7 @@ mod tests {
         .with_bitfield(0, 14, true);
         parser.type_cache.insert(
             struct_offset,
-            TypeInfo::struct_type("FaultDebounce".to_string(), 2, vec![member], struct_offset),
+            TypeInfo::struct_type("FaultDebState".to_string(), 2, vec![member], struct_offset),
         );
 
         let mut alias = TypeInfo::primitive("Alias".to_string(), 0, TypeEncoding::Unsigned);
@@ -1731,7 +1731,7 @@ mod tests {
         let elem_type = array_type.pointer_target.as_deref().unwrap();
         assert_eq!(elem_type.kind, TypeKind::Struct);
         assert_eq!(elem_type.size, 2);
-        assert_eq!(elem_type.members[0].name, "FltDebValue");
+        assert_eq!(elem_type.members[0].name, "ExampleDebValue");
     }
 
     #[test]
@@ -1742,14 +1742,14 @@ mod tests {
         let outer_array_offset = 0x30;
 
         let member = StructMember::new(
-            "CurrentDebStatus".to_string(),
+            "ExampleDebStatus".to_string(),
             1,
             "unsigned char".to_string(),
             1,
         )
         .with_bitfield(14, 2, true);
         let struct_type =
-            TypeInfo::struct_type("FaultDebounce".to_string(), 2, vec![member], struct_offset);
+            TypeInfo::struct_type("FaultDebState".to_string(), 2, vec![member], struct_offset);
         parser.type_cache.insert(struct_offset, struct_type);
 
         let stale_inner = TypeInfo::array_type(
@@ -1790,7 +1790,7 @@ mod tests {
         let inner = outer.pointer_target.as_deref().unwrap();
         let elem = inner.pointer_target.as_deref().unwrap();
         assert_eq!(elem.kind, TypeKind::Struct);
-        assert_eq!(elem.members[0].name, "CurrentDebStatus");
+        assert_eq!(elem.members[0].name, "ExampleDebStatus");
     }
 
     #[test]

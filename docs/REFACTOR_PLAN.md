@@ -127,7 +127,7 @@ dwarf.rs 三个 resolve 函数都是多次迭代直到不变：
 |------|------|--------|
 | `bit_offset` | 绝对 LSB 位偏移，从容器起始字节算 | elf.rs expand_bitfield |
 | `bit_size` | 位域位数 | elf.rs expand_bitfield |
-| `symbol_link_name` | ELF 根符号名（如 `Cdd_L9388_SFR_RX`），仅 bitfield 设置 | elf.rs |
+| `symbol_link_name` | ELF 根符号名（如 `Cdd_Drv_SFR_RX`），仅 bitfield 设置 | elf.rs |
 | `symbol_link_offset` | 容器在根符号中的字节偏移，仅 bitfield 设置 | elf.rs |
 
 **关键变化：** 删除 `get_effective_bit_offset()` 方法。bit_offset 已是最终形态，a2l.rs 直接用它算 BIT_MASK。
@@ -189,7 +189,7 @@ parse_dwarf_sections()
     ```
 - 原地替换 member.bit_offset = absolute_lsb
 
-**示例（OPEN_LOAD）：**
+**示例（FAULT_OPEN）：**
 ```
 输入：offset=1, bit_offset=4(DWARF2 MSB), bit_size=1, type_size=1(uint8)
 计算：1 * 8 + (8 - 4 - 1) = 8 + 3 = 11
@@ -271,7 +271,7 @@ ExpandContext {
 
 **生成物：** 自身的 1 个 A2lEntry + 子节点展开产生的若干 A2lEntry
 
-**待确认问题：** 步骤 3 会为 struct/array 自身也生成 entry（如 `Cdd_L9388_SFR_RX` 自身有一个 620B 的 entry，同时它的成员也各有 entry）。是否需要保留？
+**待确认问题：** 步骤 3 会为 struct/array 自身也生成 entry（如 `Cdd_Drv_SFR_RX` 自身有一个 620B 的 entry，同时它的成员也各有 entry）。是否需要保留？
 
 #### expand_composite（结构体/联合体）
 
@@ -336,22 +336,22 @@ ExpandContext {
 #### 展开示例
 
 ```
-Variable "Cdd_L9388_SFR_RX" addr=0x70027000, type=Cdd_L9388_Register_Type(620B struct)
+Variable "Cdd_Drv_SFR_RX" addr=0x70027000, type=Cdd_Drv_Register_Type(620B struct)
   │
-  ▼ expand_entry("Cdd_L9388_SFR_RX", 0x70027000, struct_type, depth=0)
-  ├─ emit: A2lEntry("Cdd_L9388_SFR_RX", 0x70027000, 620B, ULONG)
+  ▼ expand_entry("Cdd_Drv_SFR_RX", 0x70027000, struct_type, depth=0)
+  ├─ emit: A2lEntry("Cdd_Drv_SFR_RX", 0x70027000, 620B, ULONG)
   └─ expand_composite(...)
-      ├─ member WDG2TOUTTMG offset=256 (非位域)
-      │   └─ expand_entry("...WDG2TOUTTMG", 0x70027100, uint32, depth=1)
-      │       └─ emit: A2lEntry("...WDG2TOUTTMG", 0x70027100, 4B, ULONG)
+      ├─ member WDG_TIMEOUT_CFG offset=256 (非位域)
+      │   └─ expand_entry("...WDG_TIMEOUT_CFG", 0x70027100, uint32, depth=1)
+      │       └─ emit: A2lEntry("...WDG_TIMEOUT_CFG", 0x70027100, 4B, ULONG)
       │
-      ├─ member OPEN_LOAD offset=1 bit_offset=11 bit_size=1 (位域)
+      ├─ member FAULT_OPEN offset=1 bit_offset=11 bit_size=1 (位域)
       │   └─ expand_bitfield(...)
-      │       └─ emit: A2lEntry("...OPEN_LOAD", 0x70027AAC, 4B, ULONG,
+      │       └─ emit: A2lEntry("...FAULT_OPEN", 0x70027AAC, 4B, ULONG,
       │                         bit_offset=11, bit_size=1,
-      │                         symbol_link="Cdd_L9388_SFR_RX", offset=0x2AC)
+      │                         symbol_link="Cdd_Drv_SFR_RX", offset=0x2AC)
       │
-      └─ member EXCEPTIONS_CH0_5 offset=X type=array[6] of union
+      └─ member EXCEPTIONS_CHX offset=X type=array[6] of union
           └─ expand_array(...)
               └─ for i=0..5: expand_entry → expand_composite → ...
 ```
@@ -435,7 +435,7 @@ Phase 2 之前，建议用 CLI 导出一份真实 ELF 的 A2lEntryStore 作为 b
 
 讨论时逐个确认：
 
-- [ ] **expand_entry 是否为 struct/array 自身也生成 entry？** 当前行为是生成（如 `Cdd_L9388_SFR_RX` 自身有一个 entry）。如果不需要，只保留叶子节点，逻辑更简单。
+- [ ] **expand_entry 是否为 struct/array 自身也生成 entry？** 当前行为是生成（如 `Cdd_Drv_SFR_RX` 自身有一个 entry）。如果不需要，只保留叶子节点，逻辑更简单。
 - [ ] **endianness 与 BIT_MASK 的关系？** A2L 规范中 BIT_MASK 是否字节序无关？决定了 endianness 是只留在第 1 层还是需要透传到第 3 层。
 - [ ] **DWARF4 的 DW_AT_data_bit_offset 是否需要支持？** 当前不支持。如果需要，在 normalize_bitfield_offsets 中添加。
 - [ ] **测试是否需要 CI 集成？** 还是只在本地跑 `cargo test`。

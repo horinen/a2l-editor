@@ -199,7 +199,7 @@ cargo run --bin a2l-cli -- deep <test.elf_path>
 cd src-ui && npm run check
 
 # Tauri 完整构建（可选，验证 IPC 层不受影响）
-cd /home/hori/project/a2l-editor && npm run tauri build
+cd a2l-editor && npm run tauri build
 ```
 
 ---

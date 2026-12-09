@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-import { readFileSync, writeFileSync } from 'fs';
+import { existsSync, readFileSync, writeFileSync } from 'fs';
 import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
 
@@ -23,10 +23,19 @@ const files = [
   { path: resolve(root, 'src-tauri/Cargo.toml'), pattern: /^version\s*=\s*"[^"]*"/m },
   { path: resolve(root, 'package.json'), type: 'json' },
   { path: resolve(root, 'src-ui/package.json'), type: 'json' },
-  { path: resolve(root, '.tauri-driver-test/lib/test-plan.json'), type: 'json' },
+  // e2e 测试资产不入库，没有这个目录的克隆跳过
+  {
+    path: resolve(root, '.tauri-driver-test/lib/test-plan.json'),
+    type: 'json',
+    optional: true,
+  },
 ];
 
 for (const file of files) {
+  if (file.optional && !existsSync(file.path)) {
+    console.log(`  - ${file.path.replace(root + '/', '')} 不存在，跳过`);
+    continue;
+  }
   let content = readFileSync(file.path, 'utf-8');
 
   if (file.type === 'json') {

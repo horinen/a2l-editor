@@ -2537,7 +2537,7 @@ mod tests {
     #[test]
     fn characteristic_limits_use_type_range() {
         let entry = A2lEntry::new(
-            "IMU_ay_can".to_string(),
+            "AccY_can".to_string(),
             0x70027538,
             4,
             "FLOAT32_IEEE".to_string(),
@@ -2843,7 +2843,7 @@ mod tests {
       LINEAR "%3.1" "rpm"
       COEFFS_LINEAR 0.25 0
     /end COMPU_METHOD
-    /begin MEASUREMENT EngSpeed ""
+    /begin MEASUREMENT DemoSpeed ""
       UWORD Rpm 0 65535
       ECU_ADDRESS 0x00000000
     /end MEASUREMENT

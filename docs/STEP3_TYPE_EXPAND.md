@@ -243,29 +243,29 @@ fn flat_to_multi_index(flat_idx: usize, dims: &[usize]) -> Vec<usize> {
 
 ## 九、展开示例
 
-以 `Cdd_L9388_SFR_RX`（620B struct）为例：
+以 `Cdd_Drv_SFR_RX`（620B struct）为例：
 
 ```
-expand_entry("Cdd_L9388_SFR_RX", 0x70027000, struct_type, depth=0)
+expand_entry("Cdd_Drv_SFR_RX", 0x70027000, struct_type, depth=0)
   └─ expand_composite(...)
-      ├─ member WDG2TOUTTMG offset=256 非位域
-      │   └─ expand_member → expand_entry("...WDG2TOUTTMG", 0x70027100, uint32, depth=1)
-      │       └─ Primitive → emit: A2lEntry("...WDG2TOUTTMG", 0x70027100, 4B, ULONG)
+      ├─ member WDG_TIMEOUT_CFG offset=256 非位域
+      │   └─ expand_member → expand_entry("...WDG_TIMEOUT_CFG", 0x70027100, uint32, depth=1)
+      │       └─ Primitive → emit: A2lEntry("...WDG_TIMEOUT_CFG", 0x70027100, 4B, ULONG)
       │
-      ├─ member OPEN_LOAD offset=1 bit_offset=11 bit_size=1
+      ├─ member FAULT_OPEN offset=1 bit_offset=11 bit_size=1
       │   └─ expand_bitfield(...)
-      │       └─ emit: A2lEntry("...OPEN_LOAD", container_addr, 4B, ULONG,
+      │       └─ emit: A2lEntry("...FAULT_OPEN", container_addr, 4B, ULONG,
       │                         bit_offset=11, bit_size=1,
-      │                         symbol_link="Cdd_L9388_SFR_RX", offset=容器偏移)
+      │                         symbol_link="Cdd_Drv_SFR_RX", offset=容器偏移)
       │
-      └─ member EXCEPTIONS_CH0_5 offset=X type=array[6] of union
+      └─ member EXCEPTIONS_CHX offset=X type=array[6] of union
           └─ expand_array(...)
               └─ for i=0..5:
-                  expand_entry("...EXCEPTIONS_CH0_5._i_", addr+i*stride, union, depth+1)
+                  expand_entry("...EXCEPTIONS_CHX._i_", addr+i*stride, union, depth+1)
                     └─ expand_composite → 每个联合体成员展开...
 ```
 
-注意 struct 自身（Cdd_L9388_SFR_RX，620B）不生成 entry。
+注意 struct 自身（Cdd_Drv_SFR_RX，620B）不生成 entry。
 
 ---
 
@@ -285,7 +285,7 @@ A2lEntryStore {
 **普通变量（Primitive/Enum/Pointer）：**
 ```rust
 A2lEntry {
-    full_name: "Cdd_L9388_SFR_RX.WDG2TOUTTMG",
+    full_name: "Cdd_Drv_SFR_RX.WDG_TIMEOUT_CFG",
     address: 0x70027100,
     size: 4,
     a2l_type: "ULONG",
@@ -300,14 +300,14 @@ A2lEntry {
 **位域变量：**
 ```rust
 A2lEntry {
-    full_name: "Cdd_L9388_SFR_RX.EXCEPTIONS_CH0_5._0_.B.OPEN_LOAD",
+    full_name: "Cdd_Drv_SFR_RX.EXCEPTIONS_CHX._0_.B.FAULT_OPEN",
     address: 0x70027AAC,           // 容器起始地址
     size: 4,                       // 容器大小
     a2l_type: "ULONG",
     type_name: "uint32",
     bit_offset: Some(11),          // 绝对 LSB，直接来自步骤 1c
     bit_size: Some(1),
-    symbol_link_name: Some("Cdd_L9388_SFR_RX"),  // 根符号名
+    symbol_link_name: Some("Cdd_Drv_SFR_RX"),  // 根符号名
     symbol_link_offset: Some(0x2AC),              // 容器在根符号中的偏移
 }
 ```

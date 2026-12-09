@@ -1,0 +1,85 @@
+#!/bin/bash
+# 提交前检查：不让本机路径、邮箱、密钥、样件里的真实标识符进入这个公开仓库。
+#
+# 启用（每个克隆执行一次）：git config core.hooksPath .githooks
+# 确认没有问题、仍要提交：git commit --no-verify
+#
+# 样件标识符的词表从 temp/ 下的样件现生成，缓存在 .git/sample-identifiers.txt，
+# 不进仓库。没有样件的克隆只查前三类。
+# 通用词被误报时，加进 .githooks/identifier-allowlist.txt（一行一个词，# 开头是注释）。
+# 本机特有的词（比如自己的临时目录名）写在 .git/info/sensitive-extra.txt，一行一个。
+
+set -u
+
+root=$(git rev-parse --show-toplevel)
+
+# 暂存内容里新增的行，带上文件名（删除的行不会进仓库，不用查）
+diff=$(git diff --cached -U0 --no-color --diff-filter=AM | awk '
+  /^\+\+\+ b\// { file = substr($0, 7); next }
+  /^\+/ && !/^\+\+\+/ && file != "" { print file ":" substr($0, 2) }
+' | LC_ALL=C sort)
+[ -z "$diff" ] && exit 0
+
+status=0
+
+show() { # $1 类别，其余为命中的行
+  status=1
+  printf '✗ %s\n' "$1" >&2
+  if [ "$#" -gt 1 ]; then
+    printf '%s\n' "${@:2}" | cut -c1-200 | head -n 10 | sed 's/^/    /' >&2
+  fi
+}
+
+check_regex() { # $1 类别  $2 正则
+  local hits
+  hits=$(printf '%s\n' "$diff" | grep -a -E -e "$2" || true)
+  [ -n "$hits" ] && show "$1" "$hits"
+}
+
+# 1. 本机路径、邮箱、密钥
+check_regex '本机路径（/home、/Users）' '(^|[^A-Za-z0-9])/(home|Users)/[^/[:space:]]+'
+check_regex 'Windows 用户目录' '[A-Za-z]:[\\/]+Users[\\/]+'
+check_regex '邮箱地址' '[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+\.[A-Za-z]{2,}'
+check_regex '令牌或私钥' '(ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY)'
+
+extra="$root/.git/info/sensitive-extra.txt"
+if [ -s "$extra" ]; then
+  hits=$(printf '%s\n' "$diff" | grep -a -F -f "$extra" || true)
+  [ -n "$hits" ] && show '本机特有的词（.git/info/sensitive-extra.txt）' "$hits"
+fi
+
+# 2. 样件里的真实标识符
+sample_dir="$root/temp"
+if ls "$sample_dir"/*.elf "$sample_dir"/*.a2l "$sample_dir"/*.A2L "$sample_dir"/*.map >/dev/null 2>&1; then
+  cache="$root/.git/sample-identifiers.txt"
+  stale=$(find "$sample_dir" -maxdepth 1 \( -name '*.elf' -o -name '*.a2l' -o -name '*.A2L' -o -name '*.map' \) -newer "$cache" -print -quit 2>/dev/null || true)
+  # 首行是生成规则的版本号；改了下面的生成规则就把它加一，旧缓存自动作废
+  if [ "$(head -n 1 "$cache" 2>/dev/null)" != "# v2" ] || [ -n "$stale" ]; then
+    printf '# v2\n' > "$cache"
+    {
+      # A2L 里的各类名字
+      for f in "$sample_dir"/*.a2l "$sample_dir"/*.A2L; do
+        [ -e "$f" ] && grep -aoE '/begin [A-Z_]+ [^[:space:]]+' "$f" | awk '{print $3}'
+      done
+      # ELF、map 里出现过的标识符（变量、类型、成员、函数、源文件名都在里面）
+      for f in "$sample_dir"/*.elf; do strings -n 6 "$f"; done
+      for f in "$sample_dir"/*.map; do tr -c '[:print:]' '\n' < "$f"; done
+    } | grep -aoE '[A-Za-z][A-Za-z0-9_]{5,}' \
+      | grep -aE '_|[0-9]|[a-z][A-Z]' | grep -avE '^__|^x[0-9A-Fa-f]+$' | LC_ALL=C sort -u >> "$cache"
+    printf '（已从样件重新生成标识符词表：%s 个）\n' "$(($(wc -l < "$cache") - 1))" >&2
+  fi
+
+  allow="$root/.githooks/identifier-allowlist.txt"
+  names=$(mktemp) || exit 1
+  # 去掉通用词；整词匹配，避免样件里的短名字撞上别的词的一部分
+  grep -av '^#' "$cache" | grep -av -x -F -f <(grep -av -E '^[[:space:]]*(#|$)' "$allow") > "$names"
+  hits=$(printf '%s\n' "$diff" | grep -a -o -w -F -f "$names" | LC_ALL=C sort | uniq -c | sort -rn | awk '{printf "%s（%s 处） ", $2, $1}')
+  rm -f "$names"
+  [ -n "$hits" ] && show "样件里的真实标识符：$hits"
+fi
+
+if [ "$status" -ne 0 ]; then
+  printf '\n提交被拦下。改掉上面这些内容；确认是通用词被误报，就加进 .githooks/identifier-allowlist.txt。\n' >&2
+  exit 1
+fi
+exit 0
