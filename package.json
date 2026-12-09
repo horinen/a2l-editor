@@ -13,9 +13,7 @@
     "build": "npm run build --workspace=src-ui",
     "tauri": "tauri",
     "tauri:dev": "tauri dev",
-    "tauri:build": "tauri build",
-    "test:browser": "cd src-ui && vite --config vite.test_config.ts",
-    "test:browser:preview": "cd src-ui && vite build --config vite.test_config.ts && vite preview --port 5174"
+    "tauri:build": "tauri build"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2"
