@@ -4,6 +4,8 @@ on:
   push:
     tags:
       - 'v*'
+  # 手动触发：三个平台照常构建并上传产物，但不发 release，用来在打 tag 之前验证
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -145,6 +147,8 @@ jobs:
 
   release:
     name: Create Release
+    # 只有打 tag 触发时才发 release，手动触发只构建
+    if: startsWith(github.ref, 'refs/tags/v')
     needs: [build-linux, build-windows, build-macos]
     runs-on: ubuntu-latest
     steps:

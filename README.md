@@ -406,9 +406,9 @@ npm run tauri build
 ```
 
 输出文件：
-- Linux: `target/release/bundle/`（.deb, .rpm, .AppImage）
-- Windows: `target/release/bundle/msi/`
-- macOS: `target/release/bundle/dmg/`
+- Linux: `target/release/bundle/appimage/`（.AppImage）
+- Windows: `target/release/a2l-editor-tauri.exe`（不打安装包，直接发布这个 exe）
+- macOS: `target/release/bundle/macos/`（.app，CI 用 `--bundles app` 构建，打成 zip 发布）
 
 ## CLI 工具
 
