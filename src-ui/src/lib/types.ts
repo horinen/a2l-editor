@@ -15,6 +15,8 @@ export type Endianness = 'little' | 'big';
 export interface A2lVariable {
   name: string;
   address: string | null;
+  /** A2L 数据类型关键字。标定变量的取自它所用 RECORD_LAYOUT 的 FNC_VALUES（定义行上写的是布局名），
+   *  布局没定义或类型不认识时为空串 */
   data_type: string;
   var_type: 'MEASUREMENT' | 'CHARACTERISTIC';
   bit_mask: string | null;
@@ -106,9 +108,12 @@ export interface A2lVariableEdit {
 }
 
 export interface SaveResult {
+  /** 真正改到的变量数。文件里没有这个名字、或者块里没有写规则 / 类型的地方，不算 */
   modified: number;
+  /** 真正删掉的变量数 */
   deleted: number;
   added: number;
+  /** 没处理成的条数：修改时没找到或没地方写、删除时没找到、新增时重名 */
   skipped: number;
 }
 

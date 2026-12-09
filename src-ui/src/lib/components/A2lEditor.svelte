@@ -305,9 +305,15 @@
       if (editBuffer.byte_order !== originalValues.byte_order) change.byte_order = editBuffer.byte_order;
       if (editBuffer.bit_mask !== originalValues.bit_mask) change.bit_mask = editBuffer.bit_mask;
 
-      await saveA2lChanges([change]);
+      const result = await saveA2lChanges([change]);
       await refreshConversionData();
-      statusMessage.set('✅ 已保存');
+      // 后端只把真正改到的计入 modified。为 0 说明文件里没有这个变量，或者它的块里没有写
+      // 规则 / 类型的那一行，这时不能报「已保存」
+      statusMessage.set(
+        result.modified === 1
+          ? '✅ 已保存'
+          : `⚠️ 没有改动：文件里找不到 ${originalValues.name}，或者它的块里没有可改的内容`
+      );
     } catch (e) {
       statusMessage.set(`❌ 保存失败: ${e}`);
     }
@@ -325,13 +331,18 @@
       const target: ConversionTarget = batchMode === 'off'
         ? { kind: 'off' }
         : targetFromForm({ mode, ruleName, newName, f, offset, unit });
-      const { applied, skipped } = await applyConversion(
+      const { applied, skipped, notChanged } = await applyConversion(
         selectedVariables.map((v) => v.name),
         target,
         { skipProtected: true }
       );
       const done = batchMode === 'off' ? `已关闭 ${applied} 个变量的转换` : `已给 ${applied} 个变量设置转换`;
-      statusMessage.set(`✅ ${done}${skipped > 0 ? `（另有 ${skipped} 个文字表或不支持类型的变量未改动）` : ''}`);
+      // 没改到的分两类报：转换只能看不能改的，和后端没改成的
+      const untouched = [
+        skipped > 0 ? `${skipped} 个文字表或不支持类型的变量未改动` : '',
+        notChanged > 0 ? `${notChanged} 个在文件里找不到或改不了` : ''
+      ].filter(Boolean).join('，');
+      statusMessage.set(`✅ ${done}${untouched ? `（另有 ${untouched}）` : ''}`);
       // 保存成功后回到初始状态，保存按钮随之变灰，表示这一批已经处理完
       batchMode = 'linear';
       resetPicker();
@@ -350,12 +361,12 @@
     statusMessage.set('⏳ 正在保存...');
 
     try {
-      const { applied, skipped } = await applyByteOrder(
+      const { applied, skipped, notChanged } = await applyByteOrder(
         selectedVariables.map((v) => v.name),
         target
       );
       statusMessage.set(
-        `✅ 已把 ${applied} 个变量设为${byteOrderLabel(target)}${skipped > 0 ? `（另有 ${skipped} 个本来就是）` : ''}`
+        `✅ 已把 ${applied} 个变量设为${byteOrderLabel(target)}${skipped > 0 ? `（另有 ${skipped} 个本来就是）` : ''}${notChanged > 0 ? `，${notChanged} 个没改到` : ''}`
       );
       // 处理完这一批后回到未选择，按钮随之变灰
       batchByteOrder = '';

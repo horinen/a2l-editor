@@ -19,6 +19,64 @@ fn read_file_lossy(path: &std::path::Path) -> Result<String> {
     }
 }
 
+/// A2L 的数据类型关键字：MEASUREMENT 的类型行、RECORD_LAYOUT 的 FNC_VALUES 里用的那些
+const A2L_DATA_TYPES: &[&str] = &[
+    "UBYTE", "SBYTE", "UWORD", "SWORD", "ULONG", "SLONG", "A_UINT64", "A_INT64", "FLOAT32_IEEE",
+    "FLOAT64_IEEE", "FLOAT16", "FLOAT64", "UFIX16", "UFIX32", "SFIX16", "SFIX32",
+];
+
+/// 标定变量定义行里各个位置参数是第几个词（按空白切开后）：
+/// `VALUE  地址  RECORD_LAYOUT  [MaxDiff]  转换规则  下限  上限`
+///
+/// 标定变量的地址、RECORD_LAYOUT、转换规则都写在这一行上；观测变量的类型和规则写在以数据类型
+/// 开头的那一行，两边写法不同。解析和改写共用这一份下标
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CharacteristicHead {
+    address: usize,
+    record_layout: usize,
+    compu_method: usize,
+}
+
+impl CharacteristicHead {
+    /// 按空白切好的一行是不是标定变量定义行；是则给出各参数的下标。
+    /// 有没有 MaxDiff 按位置上的词是不是数字区分：MaxDiff 是数字，转换规则是名字
+    fn parse(parts: &[&str]) -> Option<Self> {
+        // 至少要有：关键字 地址 RECORD_LAYOUT 转换规则
+        if parts.len() < 4 || !matches!(parts[0], "VALUE" | "VAL_BLK") {
+            return None;
+        }
+        let compu_method = match (parts[3].parse::<f64>().is_ok(), parts.get(4)) {
+            // 第 4 个词是数字、第 5 个不是：中间多了一个 MaxDiff
+            (true, Some(next)) if next.parse::<f64>().is_err() => 4,
+            _ => 3,
+        };
+        Some(Self {
+            address: 1,
+            record_layout: 2,
+            compu_method,
+        })
+    }
+}
+
+/// 一行里各个词（按空白切，和 split_whitespace 一致）在行内的字节范围
+fn token_ranges(line: &str) -> Vec<(usize, usize)> {
+    let mut ranges = Vec::new();
+    let mut start: Option<usize> = None;
+    for (idx, ch) in line.char_indices() {
+        if ch.is_whitespace() {
+            if let Some(from) = start.take() {
+                ranges.push((from, idx));
+            }
+        } else if start.is_none() {
+            start = Some(idx);
+        }
+    }
+    if let Some(from) = start {
+        ranges.push((from, line.len()));
+    }
+    ranges
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VariableChanges {
     pub name: Option<String>,
@@ -183,6 +241,15 @@ pub struct AppendResult {
 pub enum ExportKind {
     Measurement,
     Characteristic,
+}
+
+/// 给标定变量换数据类型时，定义行上的 RECORD_LAYOUT 怎么写
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum RecordLayoutChange {
+    /// 当前布局的类型就是目标类型，不用动
+    Keep,
+    /// 换成文件里现成的这个布局
+    Replace(String),
 }
 
 #[derive(Debug, Clone)]
@@ -493,8 +560,9 @@ impl A2lGenerator {
         names
     }
 
-    fn get_record_layout_for_content(a2l_type: &str, layouts: &HashSet<String>) -> String {
-        let candidates: &[&str] = match a2l_type {
+    /// 各数据类型对应的 RECORD_LAYOUT 候选名，按先后试；最后一个和 get_record_layout 相同
+    fn record_layout_candidates(a2l_type: &str) -> &'static [&'static str] {
+        match a2l_type {
             "UBYTE" => &["UByte", "__UBYTE_Z", "__UBYTE_S", "__UByte_Value"],
             "SBYTE" => &["SByte", "__SBYTE_Z", "__SBYTE_S", "__SByte_Value"],
             "UWORD" => &["UWord", "__UWORD_Z", "__UWORD_S", "__UWord_Value"],
@@ -506,14 +574,48 @@ impl A2lGenerator {
             "FLOAT32_IEEE" => &["__FLOAT32_IEEE_Z", "__FLOAT32_IEEE_S", "__Float32_Value"],
             "FLOAT64_IEEE" => &["__FLOAT64_IEEE_Z", "__FLOAT64_IEEE_S", "__Float64_Value"],
             _ => &["__ULong_Value"],
-        };
+        }
+    }
 
-        candidates
+    fn get_record_layout_for_content(a2l_type: &str, layouts: &HashSet<String>) -> String {
+        Self::record_layout_candidates(a2l_type)
             .iter()
             .find(|name| layouts.contains(**name))
             .copied()
             .unwrap_or_else(|| Self::get_record_layout(a2l_type))
             .to_string()
+    }
+
+    /// 给标定变量换数据类型时，定义行上该写哪个 RECORD_LAYOUT。
+    ///
+    /// 当前布局的类型已经是目标类型：不用动。
+    /// 否则找文件里 FNC_VALUES 是目标类型的现成布局：先看候选名（和新增标定变量同一套选法），
+    /// 都没有再按文件顺序取第一个。一个都没有时为 None，由调用方报错，不写悬空的布局名
+    fn record_layout_for_change(
+        new_type: &str,
+        current: Option<&str>,
+        record_layouts: &[(String, String)],
+    ) -> Option<RecordLayoutChange> {
+        let has_type = |name: &str| {
+            record_layouts
+                .iter()
+                .any(|(layout, data_type)| layout == name && data_type == new_type)
+        };
+        if current.is_some_and(has_type) {
+            return Some(RecordLayoutChange::Keep);
+        }
+        Self::record_layout_candidates(new_type)
+            .iter()
+            .copied()
+            .find(|candidate| has_type(candidate))
+            .map(str::to_string)
+            .or_else(|| {
+                record_layouts
+                    .iter()
+                    .find(|(_, data_type)| data_type == new_type)
+                    .map(|(layout, _)| layout.clone())
+            })
+            .map(RecordLayoutChange::Replace)
     }
 
     fn line_start_for_pos(content: &str, pos: usize) -> usize {
@@ -767,13 +869,16 @@ impl A2lGenerator {
         })
     }
 
-    /// 从 A2L 内容中删除指定的变量块
-    pub fn remove_variables(content: &str, names: &[String]) -> Result<String> {
+    /// 从 A2L 内容中删除指定的变量块。
+    ///
+    /// 返回删好的内容和真正删掉的块数：文件里没有的名字不算删掉
+    pub fn remove_variables(content: &str, names: &[String]) -> Result<(String, usize)> {
         use std::collections::HashSet;
 
         let names_set: HashSet<&str> = names.iter().map(|s| s.as_str()).collect();
         let mut result = String::new();
         let lines: Vec<&str> = content.lines().collect();
+        let mut removed = 0;
         let mut i = 0;
 
         while i < lines.len() {
@@ -811,6 +916,7 @@ impl A2lGenerator {
                 }
 
                 if names_set.contains(var_name) {
+                    removed += 1;
                     i = block_end + 1;
                     while i < lines.len() && lines[i].trim().is_empty() {
                         i += 1;
@@ -831,7 +937,7 @@ impl A2lGenerator {
             }
         }
 
-        Ok(result)
+        Ok((result, removed))
     }
 
     /// 修改指定变量的属性
@@ -841,19 +947,29 @@ impl A2lGenerator {
         original_name: &str,
         changes: &VariableChanges,
     ) -> Result<String> {
-        Self::modify_variables(content, &[(original_name, changes)])
+        Self::modify_variables(content, &[(original_name, changes)]).map(|(content, _)| content)
     }
 
-    /// 一次扫描同时修改多个变量。逐个变量各扫一遍整个文件的做法在批量时太慢
+    /// 一次扫描同时修改多个变量。逐个变量各扫一遍整个文件的做法在批量时太慢。
+    ///
+    /// 返回改好的内容和真正改到的变量数：文件里没有这个名字、或者它的块里没有写转换规则 /
+    /// 数据类型的地方，这一条不算改到
     pub fn modify_variables(
         content: &str,
         edits: &[(&str, &VariableChanges)],
-    ) -> Result<String> {
+    ) -> Result<(String, usize)> {
         use std::collections::HashMap;
 
         let changes_by_name: HashMap<&str, &VariableChanges> = edits.iter().copied().collect();
+        // 只有改数据类型时要查 RECORD_LAYOUT
+        let record_layouts = if edits.iter().any(|(_, c)| c.data_type.is_some()) {
+            A2lParser::parse_record_layout_types(content)
+        } else {
+            Vec::new()
+        };
         let lines: Vec<&str> = content.lines().collect();
         let mut result = String::with_capacity(content.len() + 1024);
+        let mut modified = 0;
         let mut i = 0;
 
         while i < lines.len() {
@@ -889,12 +1005,16 @@ impl A2lGenerator {
                 }
 
                 if let Some(changes) = changes_by_name.get(current_var_name) {
-                    let modified_block = Self::apply_changes_to_block(
+                    let (block, written) = Self::apply_changes_to_block(
                         &lines[block_start..=block_end],
                         changes,
                         is_measurement,
+                        &record_layouts,
                     )?;
-                    result.push_str(&modified_block);
+                    result.push_str(&block);
+                    if written {
+                        modified += 1;
+                    }
                 } else {
                     for j in block_start..=block_end {
                         result.push_str(lines[j]);
@@ -910,13 +1030,20 @@ impl A2lGenerator {
             i += 1;
         }
 
-        Ok(result)
+        Ok((result, modified))
     }
+
+    /// 修改一个变量块。
+    ///
+    /// 返回改好的块，以及请求的转换规则 / 数据类型是否都写进去了：观测变量这两个属性写在类型行上，
+    /// 标定变量的写在定义行（VALUE / VAL_BLK）上，块里没有那一行就无处可写，调用方不把这条算作改到。
+    /// 其他属性（名称、地址、BIT_MASK、字节序、SYMBOL_LINK）的处理方式和变量种类无关
     fn apply_changes_to_block(
         block_lines: &[&str],
         changes: &VariableChanges,
-        _is_measurement: bool,
-    ) -> Result<String> {
+        is_measurement: bool,
+        record_layouts: &[(String, String)],
+    ) -> Result<(String, bool)> {
         let new_name = changes.name.as_deref().unwrap_or("");
         let new_address = changes.address.as_deref().unwrap_or("");
         let new_data_type = changes.data_type.as_deref().unwrap_or("");
@@ -934,6 +1061,8 @@ impl A2lGenerator {
         let mut bit_mask_indent = 0;
         let mut ecu_address_indent = 0;
         let mut has_byte_order = false;
+        // 标定变量的定义行：行下标和各参数的位置
+        let mut characteristic_head: Option<(usize, CharacteristicHead)> = None;
 
         let a2l_types = [
             "UBYTE",
@@ -948,7 +1077,7 @@ impl A2lGenerator {
             "FLOAT64_IEEE",
         ];
 
-        for line in block_lines {
+        for (idx, line) in block_lines.iter().enumerate() {
             let trimmed = line.trim();
             let indent = line.len() - line.trim_start().len();
 
@@ -992,10 +1121,10 @@ impl A2lGenerator {
                     original_compu_method = parts[1].to_string();
                 }
             }
-            if trimmed.starts_with("VALUE") {
-                let parts: Vec<&str> = trimmed.split_whitespace().collect();
-                if parts.len() >= 5 {
-                    original_compu_method = parts[3].to_string();
+            // 标定变量的定义行：VALUE / VAL_BLK 开头，地址、RECORD_LAYOUT、转换规则都在这一行
+            if !is_measurement && characteristic_head.is_none() {
+                if let Some(head) = CharacteristicHead::parse(&parts) {
+                    characteristic_head = Some((idx, head));
                 }
             }
         }
@@ -1028,9 +1157,51 @@ impl A2lGenerator {
             &original_name
         };
 
+        // 标定变量改数据类型：定义行上写的是 RECORD_LAYOUT 的名字，要换成目标类型的布局。
+        // 文件里没有这样的布局时报错，不写悬空的布局名
+        let record_layout_change = match &characteristic_head {
+            Some((idx, head)) if !is_measurement && !new_data_type.is_empty() => {
+                let line = block_lines[*idx];
+                let current = token_ranges(line)
+                    .get(head.record_layout)
+                    .map(|(start, end)| &line[*start..*end]);
+                Some(
+                    Self::record_layout_for_change(new_data_type, current, record_layouts)
+                        .with_context(|| {
+                            format!(
+                                "标定变量 {} 改不了数据类型：文件里没有 FNC_VALUES 是 {} 的 RECORD_LAYOUT",
+                                original_name, new_data_type
+                            )
+                        })?,
+                )
+            }
+            _ => None,
+        };
+
+        // 标定变量的定义行：转换规则、RECORD_LAYOUT 各换各的那个词，行里别的字符（空格、上下限）不动。
+        // 从后往前换，前面那个词的位置不受影响
+        let definition_line = characteristic_head.map(|(idx, head)| {
+            let original = block_lines[idx];
+            let ranges = token_ranges(original);
+            let mut line = original.to_string();
+            let mut replace = |token: usize, value: &str| {
+                if let Some(&(start, end)) = ranges.get(token) {
+                    line.replace_range(start..end, value);
+                }
+            };
+            if !new_compu_method.is_empty() {
+                replace(head.compu_method, final_compu_method);
+            }
+            if let Some(RecordLayoutChange::Replace(layout)) = &record_layout_change {
+                replace(head.record_layout, layout);
+            }
+            (idx, line)
+        });
+
         let begin_re = Regex::new(r"^(\s*/begin\s+(?:MEASUREMENT|CHARACTERISTIC)\s+)\S+")?;
         let ecu_addr_re = Regex::new(r"^(\s*ECU_ADDRESS\s+)(0x[0-9a-fA-F]+)")?;
-        let value_addr_re = Regex::new(r"^(\s*VALUE\s+)(0x[0-9a-fA-F]+)(\s+.*)$")?;
+        let value_addr_re =
+            Regex::new(r"^(\s*(?:VALUE|VAL_BLK)\s+)(0x[0-9a-fA-F]+)(\s+.*)$")?;
         let link_map_addr_re = Regex::new(r#"^(.*LINK_MAP\s+"[^"]+"\s+)(0x[0-9a-fA-F]+)(.*)$"#)?;
         let data_type_re = Regex::new(&format!(
             "^(\\s*)({})(\\s+)(\\S+)(\\s+.*)$",
@@ -1057,7 +1228,12 @@ impl A2lGenerator {
         });
         let byte_order_insert_at = Self::byte_order_insert_index(block_lines);
 
-        for (idx, line) in block_lines.iter().enumerate() {
+        for (idx, original_line) in block_lines.iter().enumerate() {
+            // 标定变量的定义行已经在上面按词换好；地址等的替换接着在这一行上做
+            let line: &str = match &definition_line {
+                Some((head_idx, edited)) if *head_idx == idx => edited,
+                _ => original_line,
+            };
             if let Some(new_line) = &byte_order_line {
                 if !has_byte_order && byte_order_insert_at == idx {
                     result.push_str(new_line);
@@ -1113,7 +1289,9 @@ impl A2lGenerator {
                 }
             }
 
-            if !new_data_type.is_empty() && !original_data_type.is_empty() {
+            // 类型行（以数据类型开头的那一行）只有观测变量才有：标定变量的类型和规则在定义行上，
+            // 上面已经按词换过
+            if is_measurement && !new_data_type.is_empty() && !original_data_type.is_empty() {
                 if let Some(caps) = data_type_re.captures(line) {
                     result.push_str(&format!(
                         "{}{}{}{}{}\n",
@@ -1123,7 +1301,8 @@ impl A2lGenerator {
                 }
             }
 
-            if !new_compu_method.is_empty()
+            if is_measurement
+                && !new_compu_method.is_empty()
                 && !original_data_type.is_empty()
                 && new_data_type.is_empty()
             {
@@ -1190,7 +1369,16 @@ impl A2lGenerator {
             }
         }
 
-        Ok(result)
+        // 请求的转换规则 / 数据类型有没有地方写：观测变量写在类型行上，标定变量写在定义行上
+        let conversion_written = if new_compu_method.is_empty() && new_data_type.is_empty() {
+            true
+        } else if is_measurement {
+            !original_data_type.is_empty()
+        } else {
+            characteristic_head.is_some()
+        };
+
+        Ok((result, conversion_written))
     }
 
     fn line_indent(line: &str) -> usize {
@@ -1331,9 +1519,12 @@ impl A2lGenerator {
             .filter(|e| e.action == "modify")
             .filter_map(|e| e.changes.as_ref().map(|c| (e.original_name.as_str(), c)))
             .collect();
+        // 改到的数量只数真正改到的：文件里没有这个名字、或者块里没有写规则 / 类型的地方，进 skipped
         if !modifies.is_empty() {
-            result = Self::modify_variables(&result, &modifies)?;
-            save_result.modified += modifies.len();
+            let (updated, modified) = Self::modify_variables(&result, &modifies)?;
+            result = updated;
+            save_result.modified += modified;
+            save_result.skipped += modifies.len() - modified;
         }
 
         let deletes: Vec<String> = modified_edits
@@ -1342,8 +1533,10 @@ impl A2lGenerator {
             .map(|e| e.original_name.clone())
             .collect();
         if !deletes.is_empty() {
-            result = Self::remove_variables(&result, &deletes)?;
-            save_result.deleted += deletes.len();
+            let (updated, deleted) = Self::remove_variables(&result, &deletes)?;
+            result = updated;
+            save_result.deleted += deleted;
+            save_result.skipped += deletes.len() - deleted;
         }
 
         for edit in &modified_edits {
@@ -1451,7 +1644,13 @@ impl A2lParser {
     /// 一次解析：变量和转换规则，并补全每个变量引用的规则信息
     pub fn parse_a2l(content: &str) -> ParsedA2l {
         let scan = Self::scan_compu_methods(content);
-        let mut variables = Self::parse_variable_blocks(content);
+        // 每个标定变量都要按布局名查一次类型，先做成查得快的表
+        let record_layouts = Self::parse_record_layout_types(content);
+        let layout_types: HashMap<&str, &str> = record_layouts
+            .iter()
+            .map(|(layout, data_type)| (layout.as_str(), data_type.as_str()))
+            .collect();
+        let mut variables = Self::parse_variable_blocks(content, &layout_types);
         Self::resolve_compu_info(&scan, &mut variables);
         ParsedA2l {
             variables,
@@ -1459,6 +1658,50 @@ impl A2lParser {
             tab_ref_pairs: scan.tab_ref_pairs,
             byte_order_default: Self::parse_byte_order_default(content),
         }
+    }
+
+    /// 文件里的 RECORD_LAYOUT 和它 FNC_VALUES 的数据类型，按文件里的先后；同名布局重复定义时以第一个为准。
+    ///
+    /// 标定变量的数据类型不在自己的块里：定义行上写的是布局名，类型要到布局的 FNC_VALUES 上查。
+    /// 布局块只有几十个，直接找每一个 `/begin RECORD_LAYOUT`，不逐行扫整个文件
+    pub fn parse_record_layout_types(content: &str) -> Vec<(String, String)> {
+        const BEGIN: &str = "/begin RECORD_LAYOUT";
+        const END: &str = "/end RECORD_LAYOUT";
+
+        let mut layouts: Vec<(String, String)> = Vec::new();
+        let mut search_from = 0;
+        while let Some(found) = content[search_from..].find(BEGIN) {
+            let after_keyword = search_from + found + BEGIN.len();
+            search_from = after_keyword;
+            // 关键字后面必须是空白，否则是别的关键字（比如 RECORD_LAYOUT_XXX）
+            let rest = &content[after_keyword..];
+            if !rest.starts_with(|c: char| c.is_whitespace()) {
+                continue;
+            }
+            // 名字在 /begin 行上
+            let line_end = after_keyword + rest.find('\n').unwrap_or(rest.len());
+            let Some(name) = content[after_keyword..line_end].split_whitespace().next() else {
+                continue;
+            };
+            // 数值类型是块里第一条 FNC_VALUES，要独占一行的行首
+            let block_end = content[line_end..]
+                .find(END)
+                .map(|at| line_end + at)
+                .unwrap_or(content.len());
+            let body = &content[line_end..block_end];
+            let first_fn_values = body.match_indices("FNC_VALUES").find(|(at, _)| {
+                body[..*at].rsplit('\n').next().unwrap_or("").trim().is_empty()
+            });
+            if let Some(data_type) = first_fn_values
+                .and_then(|(at, _)| body[at..].split_whitespace().nth(2))
+            {
+                if !layouts.iter().any(|(layout, _)| layout == name) {
+                    layouts.push((name.to_string(), data_type.to_string()));
+                }
+            }
+            search_from = block_end;
+        }
+        layouts
     }
 
     /// A2L 模块级声明的默认字节序：MOD_COMMON 里的 BYTE_ORDER；没声明或认不出为 None。
@@ -1536,7 +1779,11 @@ impl A2lParser {
             }
         }
     }
-    fn parse_variable_blocks(content: &str) -> Vec<A2lVariable> {
+    /// `layout_types`：RECORD_LAYOUT 名字 → FNC_VALUES 的数据类型
+    fn parse_variable_blocks(
+        content: &str,
+        layout_types: &HashMap<&str, &str>,
+    ) -> Vec<A2lVariable> {
         let mut variables = Vec::new();
         let mut in_measurement = false;
         let mut in_characteristic = false;
@@ -1566,6 +1813,7 @@ impl A2lParser {
                     variables.push(Self::parse_variable_block(
                         &current_block_lines,
                         "MEASUREMENT",
+                        layout_types,
                     ));
                 }
                 in_measurement = false;
@@ -1578,6 +1826,7 @@ impl A2lParser {
                     variables.push(Self::parse_variable_block(
                         &current_block_lines,
                         "CHARACTERISTIC",
+                        layout_types,
                     ));
                 }
                 in_characteristic = false;
@@ -1593,7 +1842,11 @@ impl A2lParser {
         variables
     }
 
-    fn parse_variable_block(block_lines: &[&str], block_type: &str) -> A2lVariable {
+    fn parse_variable_block(
+        block_lines: &[&str],
+        block_type: &str,
+        layout_types: &HashMap<&str, &str>,
+    ) -> A2lVariable {
         let mut name = String::new();
         let mut address = None;
         let mut data_type = String::new();
@@ -1602,25 +1855,7 @@ impl A2lParser {
         let mut symbol_link = None;
         let mut byte_order = None;
         let mut found_first_name = false;
-
-        let a2l_types = [
-            "UBYTE",
-            "SBYTE",
-            "UWORD",
-            "SWORD",
-            "ULONG",
-            "SLONG",
-            "A_UINT64",
-            "A_INT64",
-            "FLOAT32_IEEE",
-            "FLOAT64_IEEE",
-            "FLOAT16",
-            "FLOAT64",
-            "UFIX16",
-            "UFIX32",
-            "SFIX16",
-            "SFIX32",
-        ];
+        let a2l_types = A2L_DATA_TYPES;
 
         for line in block_lines {
             let trimmed = line.trim();
@@ -1675,23 +1910,20 @@ impl A2lParser {
                 }
             }
 
+            // 标定变量：地址、RECORD_LAYOUT、转换规则都写在定义行上（VALUE / VAL_BLK 开头），
+            // 下标和改写共用 CharacteristicHead。数据类型不在这行上，要到 RECORD_LAYOUT 的
+            // FNC_VALUES 里查；布局没定义时留空
             if block_type == "CHARACTERISTIC" {
-                if let Some(value_pos) = parts.iter().position(|&x| x == "VALUE") {
-                    if value_pos + 1 < parts.len() {
-                        address = Some(parts[value_pos + 1].to_string());
-                    }
-                    // VALUE 行字段: Address Deposit MaxDiff Conversion LowerLimit UpperLimit
-                    // 部分文件省略 MaxDiff，此时 +3 位置就是 Conversion，按是否为数字区分两种布局
-                    let conv_pos = if value_pos + 4 < parts.len()
-                        && parts[value_pos + 3].parse::<f64>().is_ok()
-                        && parts[value_pos + 4].parse::<f64>().is_err()
+                if let Some(head) = CharacteristicHead::parse(&parts) {
+                    address = parts.get(head.address).map(|s| s.to_string());
+                    compu_method = parts.get(head.compu_method).map(|s| s.to_string());
+                    // 类型不是认识的 A2L 关键字时同样留空
+                    if let Some(found) = parts
+                        .get(head.record_layout)
+                        .and_then(|layout| layout_types.get(layout))
+                        .filter(|data_type| A2L_DATA_TYPES.contains(data_type))
                     {
-                        value_pos + 4
-                    } else {
-                        value_pos + 3
-                    };
-                    if conv_pos < parts.len() {
-                        compu_method = Some(parts[conv_pos].to_string());
+                        data_type = found.to_string();
                     }
                 }
             }
@@ -3282,5 +3514,432 @@ mod tests {
             A2lParser::parse_all_variables(&updated)[0].byte_order,
             Some(Endianness::Big)
         );
+    }
+
+    /// 标定变量和观测变量混在一起的文件。标定变量的定义行覆盖带 MaxDiff、不带 MaxDiff、
+    /// VAL_BLK、不规则空格四种写法
+    fn mixed_a2l() -> &'static str {
+        r#"
+/begin MODULE M ""
+    /begin COMPU_METHOD
+      CM_Demo "y = 2 * x + 1"
+      LINEAR "%10.4" "" ""
+      COEFFS 2 1 0.0 0.0 0.0 0.0
+    /end COMPU_METHOD
+    /begin COMPU_METHOD
+      CM_Old "y = x"
+      LINEAR "%10.4" "" ""
+      COEFFS 1 0 0.0 0.0 0.0 0.0
+    /end COMPU_METHOD
+    /begin CHARACTERISTIC CalWord ""
+      VALUE 0x00001000 RowWord 0 NO_COMPU_METHOD 0 65535
+      EXTENDED_LIMITS 0 65535
+      FORMAT "%.15"
+    /end CHARACTERISTIC
+    /begin CHARACTERISTIC CalLegacy ""
+      VALUE 0x00002000 RowWord CM_Old 0 65535
+    /end CHARACTERISTIC
+    /begin CHARACTERISTIC CalBlock ""
+      VAL_BLK 0x00003000 ColByte 0 NO_COMPU_METHOD 0 255
+      MATRIX_DIM 1
+    /end CHARACTERISTIC
+    /begin CHARACTERISTIC CalWide ""
+      VALUE 0x0000A000   ColByte   0   NO_COMPU_METHOD   0   255
+    /end CHARACTERISTIC
+    /begin MEASUREMENT ObsA ""
+      UWORD NO_COMPU_METHOD 0 0 0 65535
+      ECU_ADDRESS 0x00004000
+    /end MEASUREMENT
+    /begin RECORD_LAYOUT RowWord
+      FNC_VALUES 1 UWORD ROW_DIR DIRECT
+    /end RECORD_LAYOUT
+    /begin RECORD_LAYOUT ColByte
+      FNC_VALUES 1 UBYTE COLUMN_DIR DIRECT
+    /end RECORD_LAYOUT
+/end MODULE
+"#
+    }
+
+    /// 一条修改：只动传进来的闭包设到的属性
+    fn change(f: impl FnOnce(&mut VariableChanges)) -> VariableChanges {
+        let mut changes = VariableChanges {
+            name: None,
+            address: None,
+            data_type: None,
+            var_type: None,
+            bit_mask: None,
+            byte_order: None,
+            compu_method: None,
+            f: None,
+            offset: None,
+            unit: None,
+            symbol_link: None,
+        };
+        f(&mut changes);
+        changes
+    }
+
+    fn modify(name: &str, changes: VariableChanges) -> VariableEdit {
+        VariableEdit {
+            action: "modify".to_string(),
+            original_name: name.to_string(),
+            changes: Some(changes),
+            entry: None,
+            export_mode: None,
+        }
+    }
+
+    fn delete(name: &str) -> VariableEdit {
+        VariableEdit {
+            action: "delete".to_string(),
+            original_name: name.to_string(),
+            changes: None,
+            entry: None,
+            export_mode: None,
+        }
+    }
+
+    /// 给变量换一条转换规则的修改
+    fn set_rule(name: &str, rule: &str) -> VariableEdit {
+        modify(
+            name,
+            change(|c| c.compu_method = Some(rule.to_string())),
+        )
+    }
+
+    /// 改变量数据类型的修改
+    fn set_type(name: &str, data_type: &str) -> VariableEdit {
+        modify(
+            name,
+            change(|c| c.data_type = Some(data_type.to_string())),
+        )
+    }
+
+    /// apply_changes 的简写：小端，出错直接 panic
+    fn apply(content: &str, edits: &[VariableEdit]) -> (String, SaveResult) {
+        A2lGenerator::apply_changes(content, edits, Endianness::Little).unwrap()
+    }
+
+    /// 变量块的原文（/begin 行到 /end 行）
+    fn block_text<'a>(content: &'a str, keyword: &str, name: &str) -> &'a str {
+        let begin = format!("/begin {} {}", keyword, name);
+        let end = format!("/end {}", keyword);
+        let start = content.find(&begin).expect("找不到变量块");
+        let end_at = start + content[start..].find(&end).expect("变量块没有结束") + end.len();
+        &content[start..end_at]
+    }
+
+    fn variable(content: &str, name: &str) -> A2lVariable {
+        A2lParser::parse_all_variables(content)
+            .into_iter()
+            .find(|v| v.name == name)
+            .expect("解析不出这个变量")
+    }
+
+    #[test]
+    fn sets_and_clears_compu_method_on_characteristic_definition_line() {
+        // 标定变量的转换规则在定义行上（VALUE / VAL_BLK 开头），带不带 MaxDiff 都要认。
+        // 只换规则那一个词，地址、布局、上下限、空格都不动
+        let content = mixed_a2l();
+        let (updated, result) = apply(
+            content,
+            &[
+                set_rule("CalWord", "CM_Demo"),
+                set_rule("CalLegacy", "CM_Demo"),
+                set_rule("CalBlock", "CM_Demo"),
+                set_rule("CalWide", "CM_Demo"),
+            ],
+        );
+
+        assert_eq!((result.modified, result.skipped), (4, 0));
+        assert!(updated.contains("VALUE 0x00001000 RowWord 0 CM_Demo 0 65535\n"));
+        assert!(updated.contains("VALUE 0x00002000 RowWord CM_Demo 0 65535\n"));
+        assert!(updated.contains("VAL_BLK 0x00003000 ColByte 0 CM_Demo 0 255\n"));
+        assert!(updated.contains("VALUE 0x0000A000   ColByte   0   CM_Demo   0   255\n"));
+        // 定义行以外的内容原样
+        assert!(updated.contains("      EXTENDED_LIMITS 0 65535\n      FORMAT \"%.15\"\n"));
+        assert_eq!(
+            block_text(&updated, "MEASUREMENT", "ObsA"),
+            block_text(content, "MEASUREMENT", "ObsA")
+        );
+
+        // 回读：四个标定变量都挂上了这条线性规则
+        for name in ["CalWord", "CalLegacy", "CalBlock", "CalWide"] {
+            let v = variable(&updated, name);
+            assert_eq!(v.compu_method.as_deref(), Some("CM_Demo"), "{name}");
+            assert_eq!(v.compu_type.as_deref(), Some("LINEAR"), "{name}");
+            assert_eq!((v.f, v.offset), (Some(2.0), Some(1.0)), "{name}");
+        }
+        assert_eq!(A2lParser::count_compu_method_refs(&updated, "CM_Demo"), 4);
+        assert_eq!(A2lParser::count_compu_method_refs(&updated, "CM_Old"), 0);
+
+        // 关闭转换：规则换回 NO_COMPU_METHOD
+        let (updated, result) = apply(
+            &updated,
+            &[
+                set_rule("CalLegacy", "NO_COMPU_METHOD"),
+                set_rule("CalBlock", "NO_COMPU_METHOD"),
+            ],
+        );
+
+        assert_eq!((result.modified, result.skipped), (2, 0));
+        assert!(updated.contains("VALUE 0x00002000 RowWord NO_COMPU_METHOD 0 65535\n"));
+        assert!(updated.contains("VAL_BLK 0x00003000 ColByte 0 NO_COMPU_METHOD 0 255\n"));
+        assert_eq!(variable(&updated, "CalLegacy").compu_type, None);
+        assert_eq!(variable(&updated, "CalBlock").compu_type, None);
+    }
+
+    #[test]
+    fn reads_characteristic_data_type_from_record_layout() {
+        // 标定变量的数据类型不在定义行上：那里写的是 RECORD_LAYOUT 的名字，
+        // 类型要到布局的 FNC_VALUES 上查。VAL_BLK 的地址和规则也读得出来
+        let content = mixed_a2l();
+        let word = variable(content, "CalWord");
+        assert_eq!(word.data_type, "UWORD");
+        assert_eq!(word.address.as_deref(), Some("0x00001000"));
+        let block = variable(content, "CalBlock");
+        assert_eq!(
+            (
+                block.data_type.as_str(),
+                block.address.as_deref(),
+                block.compu_method.as_deref()
+            ),
+            ("UBYTE", Some("0x00003000"), Some("NO_COMPU_METHOD"))
+        );
+        let legacy = variable(content, "CalLegacy");
+        assert_eq!(legacy.compu_method.as_deref(), Some("CM_Old"));
+        assert_eq!(legacy.compu_type.as_deref(), Some("LINEAR"));
+
+        // 布局没定义、或 FNC_VALUES 不是认识的数据类型：data_type 留空
+        let content = r#"/begin MODULE M ""
+    /begin CHARACTERISTIC CalSparse ""
+      VAL_BLK 0x0000B000 NoSuchLayout 0 CM_Demo 0 255
+    /end CHARACTERISTIC
+    /begin RECORD_LAYOUT OddType
+      FNC_VALUES 1 NOT_A_TYPE ROW_DIR DIRECT
+    /end RECORD_LAYOUT
+    /begin RECORD_LAYOUT AxOnly
+      AXIS_PTS_X 1 UBYTE INDEX_INCR DIRECT
+    /end RECORD_LAYOUT
+    /begin CHARACTERISTIC CalOdd ""
+      VALUE 0x0000C000 OddType 0 NO_COMPU_METHOD 0 255
+    /end CHARACTERISTIC
+    /begin CHARACTERISTIC CalAxis ""
+      VALUE 0x0000D000 AxOnly 0 NO_COMPU_METHOD 0 255
+    /end CHARACTERISTIC
+    /begin RECORD_LAYOUT RowWord
+      FNC_VALUES 1 UWORD ROW_DIR DIRECT
+    /end RECORD_LAYOUT
+/end MODULE
+"#;
+        // 规则照样读得出来，只有类型是空的
+        assert_eq!(variable(content, "CalSparse").data_type, "");
+        assert_eq!(
+            variable(content, "CalSparse").compu_method.as_deref(),
+            Some("CM_Demo")
+        );
+        assert_eq!(variable(content, "CalOdd").data_type, "");
+        assert_eq!(variable(content, "CalAxis").data_type, "");
+        // 只收带 FNC_VALUES 的布局，按文件里的先后
+        assert_eq!(
+            A2lParser::parse_record_layout_types(content),
+            vec![
+                ("OddType".to_string(), "NOT_A_TYPE".to_string()),
+                ("RowWord".to_string(), "UWORD".to_string()),
+            ]
+        );
+
+        // CRLF、长得像的关键字、注释里的 FNC_VALUES、没有 /end 的块都认得对
+        let content = "/begin MODULE M \"\"\r\n\
+            /begin RECORD_LAYOUT_Step 0 RowWord\r\n\
+              STEP 1\r\n\
+            /end RECORD_LAYOUT_Step\r\n\
+            /begin RECORD_LAYOUT RowWord \"desc\" /* FNC_VALUES 1 SBYTE */\r\n\
+              /* FNC_VALUES 1 SBYTE */\r\n\
+              ALIGNMENT_BYTE 1\r\n\
+              FNC_VALUES 1 UWORD ROW_DIR DIRECT\r\n\
+              AXIS_PTS_X 1 UBYTE INDEX_INCR DIRECT\r\n\
+            /end RECORD_LAYOUT\r\n\
+            /begin RECORD_LAYOUT RowWord\r\n\
+              FNC_VALUES 1 SBYTE ROW_DIR DIRECT\r\n\
+            /end RECORD_LAYOUT\r\n\
+            /begin RECORD_LAYOUT AxOnly\r\n\
+              AXIS_PTS_X 1 UBYTE INDEX_INCR DIRECT\r\n\
+            /end RECORD_LAYOUT\r\n\
+            /begin RECORD_LAYOUT NoEnd\r\n\
+              FNC_VALUES 1 ULONG ROW_DIR DIRECT\r\n";
+        assert_eq!(
+            A2lParser::parse_record_layout_types(content),
+            vec![
+                ("RowWord".to_string(), "UWORD".to_string()),
+                ("NoEnd".to_string(), "ULONG".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn changes_characteristic_data_type_by_swapping_record_layout() {
+        // 标定变量改数据类型 = 把定义行上的布局名换成文件里现成的、FNC_VALUES 是目标类型的布局。
+        // 只换那一个词
+        let content = mixed_a2l();
+
+        // UWORD -> UBYTE：候选名（UByte、__UBYTE_Z …）一个都没有，按文件顺序取第一个 UBYTE 布局
+        let (updated, result) = apply(content, &[set_type("CalWord", "UBYTE")]);
+        assert_eq!((result.modified, result.skipped), (1, 0));
+        assert_eq!(
+            block_text(&updated, "CHARACTERISTIC", "CalWord"),
+            block_text(content, "CHARACTERISTIC", "CalWord")
+                .replace("VALUE 0x00001000 RowWord", "VALUE 0x00001000 ColByte")
+        );
+        assert_eq!(variable(&updated, "CalWord").data_type, "UBYTE");
+
+        // 同一次修改里地址、规则、类型一起改：各换各的词
+        let (updated, result) = apply(
+            &updated,
+            &[modify("CalWord", change(|c| {
+                c.address = Some("0x00005000".to_string());
+                c.compu_method = Some("CM_Demo".to_string());
+                c.data_type = Some("UWORD".to_string());
+            }))],
+        );
+        assert_eq!((result.modified, result.skipped), (1, 0));
+        assert!(updated.contains("VALUE 0x00005000 RowWord 0 CM_Demo 0 65535\n"));
+        let word = variable(&updated, "CalWord");
+        assert_eq!(
+            (
+                word.data_type.as_str(),
+                word.address.as_deref(),
+                word.compu_method.as_deref()
+            ),
+            ("UWORD", Some("0x00005000"), Some("CM_Demo"))
+        );
+
+        // 类型本来就一样：布局名不动，仍算改到
+        let (updated, result) = apply(content, &[set_type("CalBlock", "UBYTE")]);
+        assert_eq!((result.modified, result.skipped), (1, 0));
+        assert_eq!(
+            block_text(&updated, "CHARACTERISTIC", "CalBlock"),
+            block_text(content, "CHARACTERISTIC", "CalBlock")
+        );
+
+        // 当前布局在文件里没定义：照样能换成目标类型的现成布局
+        let (updated, result) = apply(
+            "/begin CHARACTERISTIC CalSparse \"\"\n\
+             \x20 VAL_BLK 0x0000B000 NoSuchLayout 0 NO_COMPU_METHOD 0 255\n\
+             /end CHARACTERISTIC\n\
+             /begin RECORD_LAYOUT RowWord\n\
+             \x20 FNC_VALUES 1 UWORD ROW_DIR DIRECT\n\
+             /end RECORD_LAYOUT\n",
+            &[set_type("CalSparse", "UWORD")],
+        );
+        assert_eq!((result.modified, result.skipped), (1, 0));
+        assert!(updated.contains("VAL_BLK 0x0000B000 RowWord 0 NO_COMPU_METHOD 0 255"));
+    }
+
+    #[test]
+    fn record_layout_for_new_data_type_prefers_candidate_names() {
+        // 目标类型有好几个现成布局时，先用候选名（和新增标定变量同一套选法），哪怕它排在文件后面
+        let content = "
+/begin MODULE M \"\"
+    /begin CHARACTERISTIC CalWord \"\"
+      VALUE 0x00001000 RowWord 0 NO_COMPU_METHOD 0 65535
+    /end CHARACTERISTIC
+    /begin RECORD_LAYOUT ColByte
+      FNC_VALUES 1 UBYTE COLUMN_DIR DIRECT
+    /end RECORD_LAYOUT
+    /begin RECORD_LAYOUT UByte
+      FNC_VALUES 1 UBYTE ROW_DIR DIRECT
+    /end RECORD_LAYOUT
+    /begin RECORD_LAYOUT RowWord
+      FNC_VALUES 1 UWORD ROW_DIR DIRECT
+    /end RECORD_LAYOUT
+/end MODULE
+";
+        let (updated, _) = apply(content, &[set_type("CalWord", "UBYTE")]);
+
+        assert!(updated.contains("VALUE 0x00001000 UByte 0 NO_COMPU_METHOD 0 65535\n"));
+        assert_eq!(variable(&updated, "CalWord").data_type, "UBYTE");
+    }
+
+    #[test]
+    fn changing_characteristic_data_type_without_matching_record_layout_fails() {
+        // 文件里没有目标类型的 RECORD_LAYOUT：整次修改报错，不写悬空的布局名
+        let content = mixed_a2l();
+        let edit = set_type("CalWord", "ULONG");
+        let error = A2lGenerator::apply_changes(content, &[edit], Endianness::Little)
+            .err()
+            .expect("没有 ULONG 的布局，应当报错")
+            .to_string();
+
+        assert!(error.contains("CalWord"), "{error}");
+        assert!(error.contains("ULONG"), "{error}");
+        assert!(error.contains("RECORD_LAYOUT"), "{error}");
+    }
+
+    #[test]
+    fn conversion_change_without_a_line_to_write_it_is_not_counted() {
+        // 块里没有写转换规则 / 数据类型的那一行（这里的写法解析器不认）：这一条不算改到，
+        // 不能报成功；名称等其他属性照常改
+        let content = "
+/begin MODULE M \"\"
+    /begin CHARACTERISTIC CalNoHead \"\"
+      ECU_ADDRESS 0x00006000
+    /end CHARACTERISTIC
+    /begin MEASUREMENT ObsNoType \"\"
+      ECU_ADDRESS 0x00007000
+    /end MEASUREMENT
+    /begin COMPU_METHOD
+      CM_Demo \"y = x\"
+      LINEAR \"%10.4\" \"\" \"\"
+      COEFFS 1 0 0.0 0.0 0.0 0.0
+    /end COMPU_METHOD
+/end MODULE
+";
+        let (updated, result) = apply(
+            content,
+            &[set_rule("CalNoHead", "CM_Demo"), set_rule("ObsNoType", "CM_Demo")],
+        );
+        assert_eq!((result.modified, result.skipped), (0, 2));
+        assert_eq!(updated, content);
+        assert_eq!(A2lParser::count_compu_method_refs(&updated, "CM_Demo"), 0);
+
+        // 观测变量改类型同理
+        let (_, result) = apply(content, &[set_type("ObsNoType", "UWORD")]);
+        assert_eq!((result.modified, result.skipped), (0, 1));
+
+        // 改名称不依赖那一行
+        let edit = modify("CalNoHead", change(|c| c.name = Some("CalRenamed".to_string())));
+        let (updated, result) = apply(content, &[edit]);
+        assert_eq!((result.modified, result.skipped), (1, 0));
+        assert!(updated.contains("/begin CHARACTERISTIC CalRenamed \"\"\n"));
+    }
+
+    #[test]
+    fn modifying_or_deleting_unknown_variables_counts_as_skipped() {
+        // 文件里没有的名字：什么都没改，不能算进 modified / deleted
+        let content = mixed_a2l();
+        let (updated, result) = apply(
+            content,
+            &[set_rule("NoSuchVar", "CM_Demo"), set_rule("CalWord", "CM_Demo")],
+        );
+        assert_eq!((result.modified, result.skipped), (1, 1));
+        assert_eq!(
+            block_text(&updated, "CHARACTERISTIC", "CalWord"),
+            block_text(content, "CHARACTERISTIC", "CalWord")
+                .replace("RowWord 0 NO_COMPU_METHOD", "RowWord 0 CM_Demo")
+        );
+
+        let (updated, result) = apply(content, &[delete("NoSuchVar"), delete("CalBlock")]);
+        assert_eq!(
+            (result.modified, result.deleted, result.skipped),
+            (0, 1, 1)
+        );
+        assert!(updated.contains("/begin CHARACTERISTIC CalWord \"\"\n"));
+        assert!(!updated.contains("/begin CHARACTERISTIC CalBlock"));
+
+        let (unchanged, removed) =
+            A2lGenerator::remove_variables(content, &["NoSuchVar".to_string()]).unwrap();
+        assert_eq!(removed, 0);
+        assert_eq!(unchanged, content);
     }
 }

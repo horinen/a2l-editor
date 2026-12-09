@@ -722,12 +722,11 @@ pub fn delete_variables(
     }
 
     let content = read_a2l_file(a2l_path)?;
-    let new_content = A2lGenerator::remove_variables(&content, &names)
+    // 返回真正删掉的块数：文件里没有的名字不算
+    let (new_content, deleted_count) = A2lGenerator::remove_variables(&content, &names)
         .map_err(|e| format!("删除变量失败: {}", e))?;
 
     std::fs::write(a2l_path, new_content).map_err(|e| format!("写入 A2L 文件失败: {}", e))?;
-
-    let deleted_count = names.len();
 
     // 重新加载 A2L
     let a2l_path = a2l_path.clone();

@@ -222,8 +222,12 @@ export function fillChange(change: A2lVariableEdit, target: ConversionTarget): v
 }
 
 export interface ApplyResult {
+  /** 真正改到的变量数，以后端返回的为准 */
   applied: number;
+  /** 转换只能看不能改（文字表、不支持的类型）而被跳过的变量数 */
   skipped: number;
+  /** 发给了后端但没改到的变量数：文件里已经没有这个名字，或者它的块里没有写规则的地方 */
+  notChanged: number;
 }
 
 /**
@@ -252,9 +256,10 @@ export async function applyConversion(
     edits.push(change);
   }
 
-  if (edits.length > 0) await saveA2lChanges(edits);
+  // 改到的数量取后端返回的 modified，不用发出去的条数：没改到的由后端记在 skipped 里
+  const result = edits.length > 0 ? await saveA2lChanges(edits) : undefined;
   await refreshConversionData();
-  return { applied: edits.length, skipped };
+  return { applied: result?.modified ?? 0, skipped, notChanged: result?.skipped ?? 0 };
 }
 
 /** 修改一条已有线性规则的系数；引用它的变量自动跟着变 */

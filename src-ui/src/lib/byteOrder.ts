@@ -13,8 +13,12 @@ export function withByteOrderHint(message: string, hint: string | null): string 
 }
 
 export interface ApplyByteOrderResult {
+  /** 真正改到的变量数，以后端返回的为准 */
   applied: number;
+  /** 本来就是这个字节序的变量数 */
   skipped: number;
+  /** 发给了后端但没改到的变量数：文件里已经没有这个名字，或者它的块里改不了 */
+  notChanged: number;
 }
 
 /**
@@ -38,7 +42,8 @@ export async function applyByteOrder(
     edits.push({ action: 'modify', originalName: name, byte_order: byteOrder });
   }
 
-  if (edits.length > 0) await saveA2lChanges(edits);
+  // 改到的数量取后端返回的 modified，不用发出去的条数
+  const result = edits.length > 0 ? await saveA2lChanges(edits) : undefined;
   await reloadA2lList();
-  return { applied: edits.length, skipped };
+  return { applied: result?.modified ?? 0, skipped, notChanged: result?.skipped ?? 0 };
 }
