@@ -13,10 +13,6 @@ src-ui/.svelte-kit/
 src-ui/build/
 src-ui/.vercel/
 
-# Test
-src-ui/test-results/
-src-ui/playwright-report/
-
 # IDE
 .vscode/
 .idea/
@@ -25,21 +21,5 @@ src-ui/playwright-report/
 .DS_Store
 Thumbs.db
 
-# Misc
-.sisyphus/
-.zcode/
-
-# AI Testing - 只提交测试计划和mock，忽略结果
-.ai-testing/results/
-.ai-testing/review.json
-.ai-testing/final-report.md
-.ai-testing/*.py
-
-# Tauri Driver Test - 整个目录不入库：用例里有样件的真实标识符和本机路径，在目录里单独用私有仓库管理
-.tauri-driver-test/
-
-# 样件（客户的 ELF / A2L / map），永不入库
-temp/
-
-# AI 工作记忆
-.cqmemory/
+# tauri-build 每次构建都会重新生成，只给编辑器做补全用；各平台生成的不一样，不入库
+src-tauri/gen/schemas/
