@@ -1,7 +1,7 @@
 use a2l_editor::{
-    A2lEntry, A2lEntryInfo, A2lEntryStore, A2lGenerator, A2lParser, A2lVariable, CompuMethod,
-    CompuMethodType, DataPackage, ElfParser, Endianness, ExportKind, PackageMeta, PreviewResult,
-    SaveResult, StaleProbe, TabIntpPair, TabVerbPair, VariableChanges, VariableEdit,
+    cmp_identifier, A2lEntry, A2lEntryInfo, A2lEntryStore, A2lGenerator, A2lParser, A2lVariable,
+    CompuMethod, CompuMethodType, DataPackage, ElfParser, Endianness, ExportKind, PackageMeta,
+    PreviewResult, SaveResult, StaleProbe, TabIntpPair, TabVerbPair, VariableChanges, VariableEdit,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -35,6 +35,12 @@ fn reload_a2l_state(a2l_path: &Path, state: &mut AppState) -> Result<usize, Stri
     }
 
     state.a2l_names = parsed.variables.iter().map(|v| v.name.clone()).collect();
+    // 名字 → 在 a2l_variables 里的位置，按名字取详情时用；重名时取第一个
+    let mut index = HashMap::with_capacity(parsed.variables.len());
+    for (i, v) in parsed.variables.iter().enumerate() {
+        index.entry(v.name.clone()).or_insert(i);
+    }
+    state.a2l_index = index;
     state.compu_methods = parsed.compu_methods;
     state.compu_ref_counts = ref_counts;
     state.tab_ref_pairs = parsed.tab_ref_pairs;
@@ -123,6 +129,8 @@ pub struct AppState {
     pub a2l_path: Option<PathBuf>,
     pub a2l_names: HashSet<String>,
     pub a2l_variables: Vec<A2lVariable>,
+    /// 变量名 → 在 a2l_variables 里的位置
+    pub a2l_index: HashMap<String, usize>,
     /// 当前 A2L 里受支持的转换规则；加载和每次保存后随变量一起刷新
     pub compu_methods: Vec<CompuMethod>,
     /// 每条规则被多少变量引用
@@ -554,41 +562,104 @@ pub fn search_elf_count(query: String, state: State<Mutex<AppState>>) -> Result<
     Ok(count)
 }
 
+#[derive(Deserialize)]
+pub struct SortKeyInput {
+    pub field: String,
+    pub order: String,
+}
+
+/// 按搜索词筛出的变量，保持文件顺序。搜索规则和 ELF 一样：不分大小写，`^` 前缀、`$` 后缀
+fn match_a2l_variables<'a>(variables: &'a [A2lVariable], query: &str) -> Vec<&'a A2lVariable> {
+    let (q, starts, ends) = parse_query_anchors(query);
+    if q.is_empty() {
+        return variables.iter().collect();
+    }
+    let q_lower = q.to_lowercase();
+    variables
+        .iter()
+        .filter(|v| match_name(&v.name.to_lowercase(), &q_lower, starts, ends))
+        .collect()
+}
+
+/// 按地址排序用的数值，和界面原来的 parseAddress 一致：没有地址、或开头不是十六进制数字时按 0
+fn address_sort_key(address: &Option<String>) -> u64 {
+    let text = address.as_deref().unwrap_or("");
+    let text = text
+        .strip_prefix("0x")
+        .or_else(|| text.strip_prefix("0X"))
+        .unwrap_or(text);
+    // 只取开头的十六进制数字
+    let hex: String = text.chars().take_while(|c| c.is_ascii_hexdigit()).collect();
+    u64::from_str_radix(&hex, 16).unwrap_or(0)
+}
+
 #[tauri::command]
 pub fn search_a2l_variables(
     query: String,
     offset: usize,
     limit: usize,
+    sort: Option<Vec<SortKeyInput>>,
+    natural_sort: Option<bool>,
+    state: State<Mutex<AppState>>,
+) -> Result<Vec<VariableInfo>, String> {
+    use std::cmp::Ordering;
+
+    let state = state.lock().map_err(|e| e.to_string())?;
+    let byte_order_default = state.a2l_byte_order_default;
+
+    let mut variables = match_a2l_variables(&state.a2l_variables, &query);
+
+    // 界面按排序键取一窗结果，所以要先排好再截取。不传排序键时保持文件顺序
+    if let Some(keys) = sort.filter(|keys| !keys.is_empty()) {
+        let use_natural = natural_sort.unwrap_or(false);
+        variables.sort_by(|a, b| {
+            for key in &keys {
+                // 自然序只对名字有意义
+                let cmp = match key.field.as_str() {
+                    "address" => address_sort_key(&a.address).cmp(&address_sort_key(&b.address)),
+                    _ if use_natural => natural_cmp(&a.name, &b.name),
+                    _ => cmp_identifier(&a.name, &b.name),
+                };
+                if cmp != Ordering::Equal {
+                    return if key.order == "desc" {
+                        cmp.reverse()
+                    } else {
+                        cmp
+                    };
+                }
+            }
+            Ordering::Equal
+        });
+    }
+
+    Ok(variables
+        .into_iter()
+        .skip(offset)
+        .take(limit)
+        .map(|v| VariableInfo::new(v, byte_order_default))
+        .collect())
+}
+
+#[tauri::command]
+pub fn search_a2l_count(query: String, state: State<Mutex<AppState>>) -> Result<usize, String> {
+    let state = state.lock().map_err(|e| e.to_string())?;
+    Ok(match_a2l_variables(&state.a2l_variables, &query).len())
+}
+
+/// 按名字取变量详情，给界面的编辑区、批量设置、复制地址用；文件里没有的名字不出现在结果里
+#[tauri::command]
+pub fn get_a2l_variables(
+    names: Vec<String>,
     state: State<Mutex<AppState>>,
 ) -> Result<Vec<VariableInfo>, String> {
     let state = state.lock().map_err(|e| e.to_string())?;
-    let (q, starts, ends) = parse_query_anchors(&query);
     let byte_order_default = state.a2l_byte_order_default;
-
-    let variables: Vec<VariableInfo> = if q.is_empty() {
-        state
-            .a2l_variables
-            .iter()
-            .skip(offset)
-            .take(limit)
-            .map(|v| VariableInfo::new(v, byte_order_default))
-            .collect()
-    } else {
-        let q_lower = q.to_lowercase();
-        state
-            .a2l_variables
-            .iter()
-            .filter(|v| {
-                let name_lower = v.name.to_lowercase();
-                match_name(&name_lower, &q_lower, starts, ends)
-            })
-            .skip(offset)
-            .take(limit)
-            .map(|v| VariableInfo::new(v, byte_order_default))
-            .collect()
-    };
-
-    Ok(variables)
+    Ok(names
+        .iter()
+        .filter_map(|name| state.a2l_index.get(name).copied())
+        .filter_map(|i| state.a2l_variables.get(i))
+        .map(|v| VariableInfo::new(v, byte_order_default))
+        .collect())
 }
 
 #[tauri::command]

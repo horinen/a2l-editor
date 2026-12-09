@@ -353,6 +353,58 @@ pub fn infer_a2l_type_from_encoding(size: usize, encoding: TypeEncoding) -> &'st
     }
 }
 
+/// 变量名字典序里一个字符的级别：`_` < `.` < 数字 < 字母（不分大小写）。
+/// 其余字符排在后面，按码点
+fn identifier_rank(c: char) -> u32 {
+    match c {
+        '_' => 0,
+        '.' => 1,
+        '0'..='9' => 2 + (c as u32 - '0' as u32),
+        'A'..='Z' => 12 + (c as u32 - 'A' as u32),
+        'a'..='z' => 12 + (c as u32 - 'a' as u32),
+        _ => 1000 + c as u32,
+    }
+}
+
+/// 变量名的字典序：`_` < `.` < 数字 < 字母（不分大小写），只有大小写不同的地方小写在前。
+///
+/// 规则取自 ICU 根排序对 ASCII 标识符的顺序，和界面原先用 `localeCompare` 排出来的结果一致
+/// （和机器的 locale 无关）。Rust 标准库没有带 locale 的排序，字节序又会把小写开头的名字
+/// 整体排到最后，所以排序搬到后端时自己定义这一套。
+/// `[A-Za-z0-9_.]` 以外的字符排在后面，按码点比较
+pub fn cmp_identifier(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+
+    let mut ia = a.chars();
+    let mut ib = b.chars();
+    loop {
+        let (ca, cb) = match (ia.next(), ib.next()) {
+            (Some(ca), Some(cb)) => (ca, cb),
+            (None, None) => break,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+        };
+        let by_rank = identifier_rank(ca).cmp(&identifier_rank(cb));
+        if by_rank != Ordering::Equal {
+            return by_rank;
+        }
+    }
+
+    // 走到这里两个名字只有大小写不同：第一处大小写不同的位置上，小写的在前
+    for (ca, cb) in a.chars().zip(b.chars()) {
+        let a_lower = ca.is_ascii_lowercase();
+        let b_lower = cb.is_ascii_lowercase();
+        if a_lower != b_lower {
+            return if a_lower {
+                Ordering::Less
+            } else {
+                Ordering::Greater
+            };
+        }
+    }
+    Ordering::Equal
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct A2lEntry {
     pub full_name: String,
@@ -496,6 +548,81 @@ mod tests {
     fn byte_order_is_written_with_legacy_spelling() {
         assert_eq!(Endianness::Little.byte_order_keyword(), "MSB_LAST");
         assert_eq!(Endianness::Big.byte_order_keyword(), "MSB_FIRST");
+    }
+
+    #[test]
+    fn identifier_order_matches_ui_collation_for_ascii_names() {
+        // 期望顺序是界面 localeCompare 给出的结果：不分大小写，`_` 在最前、`.` 其次、再次数字
+        let mut names = vec![
+            "vAbs",
+            "BrkRun_Dist_F1",
+            "Brk_5ms.CtrlOut",
+            "a1x",
+            "Brk1s_SensorA",
+            "_0_.errm",
+            "_1_.a",
+            "a.b",
+            "a_b",
+            "a0b",
+            "ABC",
+            "aBc",
+            "Abc",
+            "abc",
+            "Vel_Dist.Conv",
+            "v1",
+            "v1x",
+            "v2",
+            "v10",
+            "Zeta",
+            "zebra",
+            "_",
+        ];
+        names.sort_by(|a, b| cmp_identifier(a, b));
+        assert_eq!(
+            names,
+            vec![
+                "_",
+                "_0_.errm",
+                "_1_.a",
+                "a_b",
+                "a.b",
+                "a0b",
+                "a1x",
+                "abc",
+                "aBc",
+                "Abc",
+                "ABC",
+                "Brk_5ms.CtrlOut",
+                "Brk1s_SensorA",
+                "BrkRun_Dist_F1",
+                "v1",
+                "v10",
+                "v1x",
+                "v2",
+                "vAbs",
+                "Vel_Dist.Conv",
+                "zebra",
+                "Zeta",
+            ]
+        );
+    }
+
+    #[test]
+    fn identifier_order_puts_other_characters_after_ascii_by_code_point() {
+        use std::cmp::Ordering;
+
+        assert_eq!(cmp_identifier("zzz", "ä"), Ordering::Less);
+        assert_eq!(cmp_identifier("ä", "ö"), Ordering::Less);
+        assert_eq!(cmp_identifier("a-b", "a.b"), Ordering::Greater);
+    }
+
+    #[test]
+    fn identifier_order_equality_and_prefix() {
+        use std::cmp::Ordering;
+
+        assert_eq!(cmp_identifier("vAbs", "vAbs"), Ordering::Equal);
+        assert_eq!(cmp_identifier("abc", "abcd"), Ordering::Less);
+        assert_eq!(cmp_identifier("abcd", "abc"), Ordering::Greater);
     }
 
     #[test]

@@ -322,6 +322,14 @@ a2l-editor/
 | 原因 | 前端只加载了10000个变量，排序仅在这10000个中进行 |
 | 解决方案 | 后端 `search_elf_entries` 支持排序参数（`sort_field`, `sort_order`），在数据库层面排序后返回 |
 
+**问题 #8: A2L 变量列表只装了前 10000 个，后面的搜不到** ✅ 已修复
+
+| 项目 | 描述 |
+|------|------|
+| 问题 | A2L 超过 10000 个变量时，面板计数停在 (10,000)，第 10001 个以后的变量在列表里翻不到、搜不到，也选不中 |
+| 原因 | 前端各处用 `searchA2lVariables('', 0, 10000)` 把变量取进 `a2lVariables`，搜索框在这 10000 条里做客户端筛选 |
+| 解决方案 | 和 ELF 面板一样把搜索、排序交给后端：`search_a2l_variables` 加排序参数，新增 `search_a2l_count`、`get_a2l_variables`；列表只显示排在前面的一窗并给出提示。前端不再持有全部变量，选中变量的详情按名字向后端要（`src-ui/src/lib/a2lList.ts`）。字典序用核心库的 `cmp_identifier`，和原来的 `localeCompare` 结果一致 |
+
 ### 3.5 右键菜单
 
 **左侧 A2L 变量菜单**：
@@ -428,7 +436,10 @@ export const elfSearchQuery = writable<string>('');
 export const elfSelectedIndices = writable<Set<number>>(new Set());
 
 // A2L 变量
+// a2lVariables 只是列表当前显示的一窗（后端搜索、排序后的前若干条），不是文件里的全部变量
 export const a2lVariables = writable<A2lVariable[]>([]);
+export const a2lTotalCount = writable<number>(0);
+export const a2lMatchCount = writable<number>(0);
 export const a2lSearchQuery = writable<string>('');
 export const a2lSelectedIndices = writable<Set<number>>(new Set());
 
@@ -461,9 +472,8 @@ export interface SortConfig {
 export const a2lSortConfigs = writable<SortConfig[]>([{ field: 'name', order: 'asc' }]);
 export const elfSortConfigs = writable<SortConfig[]>([{ field: 'name', order: 'asc' }]);
 
-// 排序工具函数
+// 排序工具函数（排序本身在后端做，见 3.4.3 问题 #7、#8）
 export function toggleSort(configs: SortConfig[], field: SortField, shiftKey: boolean): SortConfig[];
-export function applySorting<T>(items: T[], configs: SortConfig[], getFieldValue: (item: T, field: SortField) => string | number): T[];
 ```
 
 ### 4.2 Tauri Commands
@@ -480,7 +490,9 @@ export function applySorting<T>(items: T[], configs: SortConfig[], getFieldValue
 // 变量查询
 #[tauri::command] fn search_elf_entries(query: String, offset: usize, limit: usize) -> Vec<A2lEntry>;
 #[tauri::command] fn get_elf_count() -> usize;
-#[tauri::command] fn search_a2l_variables(query: String, offset: usize, limit: usize) -> Vec<A2lVariable>;
+#[tauri::command] fn search_a2l_variables(query: String, offset: usize, limit: usize, sort: Option<Vec<SortKey>>, natural_sort: Option<bool>) -> Vec<A2lVariable>;
+#[tauri::command] fn search_a2l_count(query: String) -> usize;
+#[tauri::command] fn get_a2l_variables(names: Vec<String>) -> Vec<A2lVariable>;
 
 // 导出/删除
 #[tauri::command] fn export_entries(indices: Vec<usize>, mode: String) -> Result<ExportResult, String>;

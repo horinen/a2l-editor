@@ -1,7 +1,8 @@
 <script lang="ts">
   import { fly } from 'svelte/transition';
-  import { a2lVariables, a2lNames, statusMessage } from '$lib/stores';
-  import { saveA2lChanges, searchA2lVariables } from '$lib/commands';
+  import { a2lNames, statusMessage } from '$lib/stores';
+  import { saveA2lChanges } from '$lib/commands';
+  import { reloadA2lList } from '$lib/a2lList';
   import type { A2lVariableEdit } from '$lib/types';
 
   interface Props {
@@ -114,8 +115,7 @@
 
       await saveA2lChanges([edit]);
 
-      const variables = await searchA2lVariables('', 0, 10000);
-      a2lVariables.set(variables);
+      await reloadA2lList();
 
       statusMessage.set(`✅ 已添加变量: ${name.trim()}`);
       resetForm();

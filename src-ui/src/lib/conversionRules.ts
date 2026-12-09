@@ -1,7 +1,8 @@
 import { writable, derived, get } from 'svelte/store';
-import { listCompuMethods, saveA2lChanges, saveCompuMethodCmd, searchA2lVariables } from './commands';
-import { a2lVariables, a2lPath, statusMessage } from './stores';
-import type { A2lVariable, A2lVariableEdit, CompuMethodInput, CompuMethodSummary } from './types';
+import { listCompuMethods, saveA2lChanges, saveCompuMethodCmd } from './commands';
+import { ensureVariableDetails, reloadA2lList } from './a2lList';
+import { a2lPath, statusMessage } from './stores';
+import type { A2lVariableEdit, CompuMethodInput, CompuMethodSummary } from './types';
 
 /** 下拉框里展示的一条线性规则 */
 export interface LinearRule {
@@ -171,13 +172,9 @@ export async function refreshConversionData(): Promise<void> {
   const seq = ++refreshSeq;
   rulesLoading.set(true);
   try {
-    const [list, variables] = await Promise.all([
-      listCompuMethods(),
-      searchA2lVariables('', 0, 10000),
-    ]);
+    const [list] = await Promise.all([listCompuMethods(), reloadA2lList()]);
     if (seq !== refreshSeq) return;
     compuMethods.set(list);
-    a2lVariables.set(variables);
   } catch (e) {
     statusMessage.set(`❌ 已保存，但刷新失败: ${e}`);
   } finally {
@@ -240,7 +237,7 @@ export async function applyConversion(
 ): Promise<ApplyResult> {
   await prepareTarget(target);
 
-  const byName = new Map<string, A2lVariable>(get(a2lVariables).map((v) => [v.name, v]));
+  const byName = await ensureVariableDetails(names);
   const edits: A2lVariableEdit[] = [];
   let skipped = 0;
   for (const name of names) {

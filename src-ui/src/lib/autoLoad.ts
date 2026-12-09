@@ -1,12 +1,14 @@
 import { listen } from '@tauri-apps/api/event';
+import { get } from 'svelte/store';
 import {
   packagePath, elfPath, elfFileName, elfTotalCount,
-  a2lPath, a2lNames, elfEntries, a2lVariables,
+  a2lPath, a2lNames, elfEntries, a2lVariables, a2lTotalCount,
   isLoading, statusMessage
 } from './stores';
 import {
-  loadPackage, loadA2l, searchElfEntries, searchA2lVariables
+  loadPackage, loadA2l, searchElfEntries
 } from './commands';
+import { reloadA2lList } from './a2lList';
 import { handleStalePackage } from './stalePackage';
 import { withByteOrderHint } from './byteOrder';
 
@@ -51,8 +53,8 @@ export function setupAutoLoad(onAutoLoad?: () => void) {
           const result = await loadA2l(a2l);
           a2lPath.set(a2l);
           a2lNames.set(new Set(result.existing_names));
-          const vars = await searchA2lVariables('', 0, 10000);
-          a2lVariables.set(vars);
+          a2lTotalCount.set(result.variable_count);
+          await reloadA2lList();
           statusMessage.set(
             withByteOrderHint(
               `✅ 已加载目标 A2L (${result.variable_count} 个变量)`,
@@ -132,11 +134,12 @@ export async function testLoadFiles(pkgPath?: string, a2lFilePath?: string): Pro
       
       a2lPath.set(a2lFilePath);
       a2lNames.set(new Set(result.existing_names));
-      const vars = await searchA2lVariables('', 0, 10000);
-      console.log('[testLoadFiles] A2L vars loaded:', vars.length);
-      debug.a2lVarsCount = vars.length;
+      a2lTotalCount.set(result.variable_count);
+      await reloadA2lList();
+      // 列表里是排在前面的一窗（A2L_LIST_WINDOW 条），不是文件里的全部变量
+      debug.a2lVarsCount = get(a2lVariables).length;
+      console.log('[testLoadFiles] A2L vars loaded:', debug.a2lVarsCount);
       
-      a2lVariables.set(vars);
       statusMessage.set(
             withByteOrderHint(
               `✅ 已加载目标 A2L (${result.variable_count} 个变量)`,

@@ -97,6 +97,8 @@ Tauri 命令定义在 `src-tauri/src/commands.rs`，前端调用在 `src-ui/src/
 - **批量改变量**走 `A2lGenerator::modify_variables` 一次扫描；逐个调用 `modify_variable` 在大文件上极慢（56MB 文件 300 个变量约 186 秒）
 - **字节序**是按变量的属性（变量块里的 `BYTE_ORDER`，写入只用旧拼写 `MSB_LAST` / `MSB_FIRST`），没有全局开关。ELF 的字节序在生成数据包时记进 meta（`ElfParser::read_endianness` 只读文件头）；没记这一项的旧数据包按不兼容处理（`DataPackage::probe_stale` 判为过期，引导重新生成），不给旧 schema 加回退。新写入的变量取 ELF 的字节序并显式写出。**手改只做用户字面上的那一项**：改字节序只动 `BYTE_ORDER` 这一行，不自动重算 `BIT_MASK` 或别的属性。前端的批量逻辑在 `src-ui/src/lib/byteOrder.ts`
 - **`CompuMethodPanel.svelte`** 没有入口，是未启用的旧面板；转换规则的日常操作走 `A2lEditor.svelte`
+- **A2L 列表是后端搜索的一窗结果**：搜索、排序在后端做，前端 `a2lVariables` 里只有排在前面的一窗（`A2L_LIST_WINDOW`，10000 条），不是文件里的全部变量。界面各处刷新列表统一走 `reloadA2lList()` / `runA2lSearch()`，按名字取变量详情（编辑区、批量设置、复制地址、Excel 导入）走 `ensureVariableDetails()`，都在 `src-ui/src/lib/a2lList.ts`。不要写 `searchA2lVariables('', 0, N)` 再当成全量用，v0.3.12 及之前就是这样把第 10001 个以后的变量弄丢的
+- **A2L 列表的字典序**在核心库 `cmp_identifier`：`_` < `.` < 数字 < 字母（不分大小写），小写在前。这是 ICU 根排序对 ASCII 标识符的顺序，和界面原先 `localeCompare` 的结果一致；Rust 的字节序会把小写开头的名字整体排到最后，不能直接用 `str::cmp`
 - `src-ui/vite.test.config.ts` 用于 tauri-driver 测试时 mock Tauri API，非日常开发使用
 
 ## Tauri 命令参考
@@ -111,7 +113,9 @@ Tauri 命令定义在 `src-tauri/src/commands.rs`，前端调用在 `src-ui/src/
 | `load_a2l` | 加载 A2L 文件 |
 | `search_elf_entries` | 搜索 ELF 条目 |
 | `get_elf_count` | 获取 ELF 条目总数 |
-| `search_a2l_variables` | 搜索 A2L 变量 |
+| `search_a2l_variables` | 搜索 A2L 变量，返回从 `offset` 起最多 `limit` 条；传了 `sort`（排序键数组）时先排序，不传按文件顺序 |
+| `search_a2l_count` | 当前搜索词匹配到的 A2L 变量数（空串为总数） |
+| `get_a2l_variables` | 按名字批量取 A2L 变量详情，文件里没有的名字不返回 |
 | `export_entries` | 导出条目到 A2L |
 | `delete_variables` | 删除 A2L 变量 |
 | `save_a2l_changes` | 保存 A2L 编辑（修改和删除各一次扫描处理一批） |

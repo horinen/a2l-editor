@@ -1,8 +1,9 @@
 <script lang="ts">
   import {
-    a2lVariables, a2lSelectedNames, a2lPath, statusMessage
+    a2lSelectedNames, a2lPath, statusMessage
   } from '$lib/stores';
   import { saveA2lChanges } from '$lib/commands';
+  import { a2lDetailsVersion, ensureVariableDetails, getVariableDetail } from '$lib/a2lList';
   import {
     linearRules, rulesLoading, formatRuleCoeffs, parseCoeffs, validateRuleName,
     validateConversion, targetFromForm, prepareTarget, fillChange, applyConversion,
@@ -89,11 +90,18 @@
   // 批量改字节序：和转换设置分开保存，互不影响
   let batchByteOrder = $state<Endianness | ''>('');
 
+  // 选中的变量的详情按名字取。列表里显示过的已经在手上，所以点一行编辑区马上有内容
   let selectedVariables = $derived.by(() => {
-    const byName = new Map<string, A2lVariable>($a2lVariables.map((v) => [v.name, v]));
+    $a2lDetailsVersion;
     return Array.from($a2lSelectedNames)
-      .map((name) => byName.get(name))
+      .map((name) => getVariableDetail(name))
       .filter((v): v is A2lVariable => v !== undefined);
+  });
+
+  $effect(() => {
+    // 选中的变量不在列表当前这一窗里时，详情还没取回来：按名字向后端要
+    const names = Array.from($a2lSelectedNames);
+    ensureVariableDetails(names).catch((e) => statusMessage.set(`❌ 加载变量详情失败: ${e}`));
   });
 
   let single = $derived(selectedVariables.length === 1 ? (selectedVariables[0] ?? null) : null);

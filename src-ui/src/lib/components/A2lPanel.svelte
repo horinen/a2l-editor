@@ -1,11 +1,12 @@
 <script lang="ts">
   import { 
-    a2lVariables, a2lSearchQuery, a2lSelectedNames, toggleA2lSelection,
-    a2lSortConfigs, toggleSort, applySorting, parseAddress, a2lSortMode, matchQuery
+    a2lVariables, a2lTotalCount, a2lMatchCount, a2lSearchQuery, a2lSelectedNames, toggleA2lSelection,
+    a2lSortConfigs, toggleSort, a2lSortMode
   } from '$lib/stores';
   import type { A2lVariable, ExcelImportResult } from '$lib/types';
   import type { SortField, SortConfig } from '$lib/stores';
   import { debounce } from '$lib/utils/debounce';
+  import { runA2lSearch } from '$lib/a2lList';
   import VirtualList from './VirtualList.svelte';
   import A2lEditor from './A2lEditor.svelte';
   import AddVariableDialog from './AddVariableDialog.svelte';
@@ -97,11 +98,12 @@
     document.removeEventListener('mouseup', stopResizeEditor);
   }
   
-  // 排序功能
+  // 排序功能：排序在后端做，改了排序设置要重新取一窗
   function handleSort(field: SortField, e: MouseEvent) {
     e.preventDefault();
     const newConfigs = toggleSort($a2lSortConfigs, field, e.shiftKey);
     a2lSortConfigs.set(newConfigs);
+    refreshList(searchQuery);
   }
 
   function getSortIndicator(field: SortField, configs: SortConfig[]): string {
@@ -112,26 +114,10 @@
     const priority = configs.length > 1 ? ` ${index + 1}` : '';
     return `${arrow}${priority}`;
   }
-
-  // A2L 变量的排序获取函数
-  function getA2lFieldValue(variable: A2lVariable, field: SortField): string | number {
-    if (field === 'name') {
-      return variable.name;
-    } else {
-      return parseAddress(variable.address);
-    }
-  }
   
-  let displayVars = $derived.by(() => {
-    const query = $a2lSearchQuery;
-    let filtered = $a2lVariables;
-    
-    if (query) {
-      filtered = filtered.filter((v: A2lVariable) => matchQuery(v.name, query));
-    }
-    
-    return applySorting(filtered, $a2lSortConfigs, getA2lFieldValue, $a2lSortMode);
-  });
+  // 列表里是后端按搜索词和排序取回的一窗结果，直接显示；
+  // 匹配结果比一窗多时底部有提示，搜索仍然覆盖文件里的全部变量
+  let displayVars = $derived($a2lVariables);
 
   // 暴露给父组件的方法：滚动到指定变量
   export function scrollToVariable(name: string): boolean {
@@ -145,23 +131,31 @@
 
   const ROW_HEIGHT = 32;
 
-  const debouncedSetQuery = debounce((value: string) => {
-    a2lSearchQuery.set(value);
+  // 搜索和排序都在后端做，每次改动重新取一窗
+  function refreshList(query: string) {
+    runA2lSearch(query).catch((e) => console.error('搜索 A2L 变量失败:', e));
+  }
+
+  const debouncedSearch = debounce((query: string) => {
+    a2lSearchQuery.set(query);
+    refreshList(query);
   }, 300);
 
   function handleSearch(e: Event) {
     const target = e.target as HTMLInputElement;
     searchQuery = target.value;
-    debouncedSetQuery(target.value);
+    debouncedSearch(target.value);
   }
 
   function clearSearch() {
     searchQuery = '';
     a2lSearchQuery.set('');
+    refreshList('');
   }
 
   function toggleSortMode() {
     a2lSortMode.update(m => m === 'lexicographic' ? 'natural' : 'lexicographic');
+    refreshList(searchQuery);
   }
 
   function handleClick(e: MouseEvent, name: string) {
@@ -274,7 +268,7 @@
 <div class="panel" onkeydown={handleKeydown} tabindex="0">
   <div class="header">
     <span class="title">A2L 变量</span>
-    <span class="count">({$a2lVariables.length.toLocaleString()})</span>
+    <span class="count">({$a2lTotalCount.toLocaleString()})</span>
   </div>
   
   <div class="search-bar">
@@ -338,6 +332,10 @@
         </div>
       {/snippet}
     </VirtualList>
+
+    {#if $a2lMatchCount > displayVars.length}
+      <div class="more">显示前 {displayVars.length.toLocaleString()} / {$a2lMatchCount.toLocaleString()} 个结果</div>
+    {/if}
   </div>
 
   <div class="footer">
@@ -489,6 +487,20 @@
     flex: 1;
     min-height: 0;
     overflow: hidden;
+    position: relative;
+  }
+
+  .more {
+    position: absolute;
+    bottom: 0;
+    left: 0;
+    right: 0;
+    padding: 8px 12px;
+    color: var(--text-muted);
+    font-size: 12px;
+    text-align: center;
+    background: var(--bg);
+    border-top: 1px solid var(--border);
   }
 
   .row {

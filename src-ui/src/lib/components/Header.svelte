@@ -4,11 +4,12 @@
   import { themes, themeNames, applyTheme, cycleTheme } from '$lib/themes';
   import { showAboutDialog, showGenerateDialog, showHelpDialog, statusMessage, isLoading } from '$lib/stores';
   import { open } from '@tauri-apps/plugin-dialog';
-  import { loadElf, loadPackage, loadA2l, updateA2lAddresses, searchElfEntries, searchA2lVariables } from '$lib/commands';
+  import { loadElf, loadPackage, loadA2l, updateA2lAddresses, searchElfEntries } from '$lib/commands';
   import { withByteOrderHint } from '$lib/byteOrder';
+  import { reloadA2lList } from '$lib/a2lList';
   import { 
     elfPath, elfFileName, elfTotalCount, elfEntries,
-    packagePath, a2lVariables, a2lNames
+    packagePath, a2lTotalCount, a2lNames
   } from '$lib/stores';
   import {
     getRecentElfFiles, addRecentElfFile, removeRecentElfFile, clearRecentElfFiles,
@@ -75,9 +76,9 @@
       const result = await loadA2l(path);
       a2lPath.set(path);
       a2lNames.set(new Set(result.existing_names));
+      a2lTotalCount.set(result.variable_count);
       
-      const vars = await searchA2lVariables('', 0, 10000);
-      a2lVariables.set(vars);
+      await reloadA2lList();
       
       const name = path.split('/').pop() || path;
       recentA2lFiles = addRecentA2lFile(path, name);
@@ -180,8 +181,7 @@
     statusMessage.set('⏳ 正在更新地址...');
     try {
       const result = await updateA2lAddresses();
-      const vars = await searchA2lVariables('', 0, 10000);
-      a2lVariables.set(vars);
+      await reloadA2lList();
       statusMessage.set(`✅ 已更新 ${result.updated} 个地址，跳过 ${result.skipped} 个`);
     } catch (e) {
       statusMessage.set(`❌ 更新失败: ${e}`);

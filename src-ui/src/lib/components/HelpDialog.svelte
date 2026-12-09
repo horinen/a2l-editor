@@ -31,7 +31,7 @@
             <li><strong>单选</strong>: 单击变量行</li>
             <li><strong>多选 (Ctrl)</strong>: 按住 Ctrl + 单击</li>
             <li><strong>范围选择 (Shift)</strong>: 按住 Shift + 单击</li>
-            <li><strong>全选</strong>: Ctrl + A</li>
+            <li><strong>全选</strong>: Ctrl + A，选中列表里当前显示的全部变量</li>
             <li><strong>键盘导航</strong>: ↑↓ 方向键</li>
             <li><strong>单列排序</strong>: 点击列头</li>
             <li><strong>多列排序</strong>: Shift + 点击列头（数字表示优先级）</li>
@@ -77,6 +77,7 @@
           <ul>
             <li><strong>自然排序</strong>: 搜索框右侧 <code>Aa</code> / <code>1a</code> 按钮切换。自然序按数值比较（v1, v2, v10），字典序逐字符比较（v1, v10, v2）</li>
             <li>两个面板（A2L / ELF）排序模式各自独立</li>
+            <li><strong>结果很多时</strong>: 匹配结果超过 10000 个，列表只显示排在前面的 10000 行，底部提示"显示前 10,000 / N 个结果"。搜索仍然覆盖文件里的全部变量，换个更具体的词，或用 <code>^</code>、<code>$</code> 缩小范围</li>
           </ul>
         </section>
 

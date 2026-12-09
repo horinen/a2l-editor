@@ -1,8 +1,9 @@
 <script lang="ts">
-  import { elfPath, elfFileName, elfTotalCount, packagePath, a2lPath, a2lVariables, isLoading, showGenerateDialog } from '$lib/stores';
+  import { elfPath, elfFileName, elfTotalCount, packagePath, a2lPath, a2lTotalCount, isLoading, showGenerateDialog } from '$lib/stores';
   import { open } from '@tauri-apps/plugin-dialog';
-  import { loadElf, loadPackage, loadA2l, searchElfEntries, searchA2lVariables } from '$lib/commands';
+  import { loadElf, loadPackage, loadA2l, searchElfEntries } from '$lib/commands';
   import { elfEntries, a2lNames, statusMessage } from '$lib/stores';
+  import { reloadA2lList } from '$lib/a2lList';
   import { addRecentElfFile, addRecentA2lFile, getLastElfDir, getLastA2lDir } from '$lib/recentFiles';
   import { handleStalePackage } from '$lib/stalePackage';
 
@@ -88,8 +89,8 @@
         const result = await loadA2l(selected as string);
         a2lPath.set(selected as string);
         a2lNames.set(new Set(result.existing_names));
-        const vars = await searchA2lVariables('', 0, 10000);
-        a2lVariables.set(vars);
+        a2lTotalCount.set(result.variable_count);
+        await reloadA2lList();
         const name = (selected as string).split('/').pop() || '';
         addRecentA2lFile(selected as string, name);
         statusMessage.set(`✅ 已加载目标 A2L (${result.variable_count} 个变量)`);
@@ -113,7 +114,7 @@
   let packageDisplay = $derived($packagePath ? formatPath($packagePath) : '未选择');
   
   let a2lDisplay = $derived($a2lPath 
-    ? `${formatPath($a2lPath)} (${$a2lVariables?.length?.toLocaleString() ?? '0'} 个变量)` 
+    ? `${formatPath($a2lPath)} (${$a2lTotalCount?.toLocaleString() ?? '0'} 个变量)` 
     : '未选择');
 </script>
 

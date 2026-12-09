@@ -2,8 +2,8 @@
   import { open } from '@tauri-apps/plugin-dialog';
   import { readFile } from '@tauri-apps/plugin-fs';
   import * as XLSX from 'xlsx';
-  import { elfEntries, a2lVariables } from '$lib/stores';
-  import { saveA2lChanges } from '$lib/commands';
+  import { elfEntries } from '$lib/stores';
+  import { getA2lVariables, saveA2lChanges } from '$lib/commands';
   import type { A2lVariableEdit, ExcelImportRow, A2lEntry, ExcelImportResult } from '$lib/types';
 
   interface Props {
@@ -62,7 +62,12 @@
         elfMap.set(entry.full_name, entry);
       }
 
-      const existingA2lNames = new Set($a2lVariables.map(v => v.name));
+      // 同名的变量要先删再加（覆盖）。文件里有没有这个名字在导入时问后端：
+      // 列表里只有当前显示的一窗，不能拿它判断
+      const existingA2lNames = new Set(
+        (await getA2lVariables(rows.map(row => row['名称']?.trim() || '').filter(Boolean)))
+          .map(v => v.name)
+      );
 
       const edits: A2lVariableEdit[] = [];
       const notFound: string[] = [];

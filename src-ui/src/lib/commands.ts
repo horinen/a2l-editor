@@ -15,6 +15,7 @@ import type {
   PreviewResult,
   GenerateResult,
 } from './types';
+import type { SortConfig } from './stores';
 
 // 文件操作
 export async function loadElf(path: string): Promise<LoadResult> {
@@ -32,6 +33,9 @@ export async function generatePackage(elfPath: string, outputPath?: string): Pro
 export async function loadA2l(path: string): Promise<A2lLoadResult> {
   return invoke('load_a2l', { path });
 }
+
+/** A2L 列表一次取回的行数。匹配结果更多时列表只显示这一窗并给出提示，搜索仍然覆盖全部变量 */
+export const A2L_LIST_WINDOW = 10000;
 
 // 变量查询
 export async function searchElfEntries(
@@ -60,8 +64,28 @@ export async function searchElfCount(query: string): Promise<number> {
   return invoke('search_elf_count', { query });
 }
 
-export async function searchA2lVariables(query: string, offset = 0, limit = 10000): Promise<A2lVariable[]> {
-  return invoke('search_a2l_variables', { query, offset, limit });
+/**
+ * 搜索 A2L 变量，返回从 offset 起最多 limit 条；传了排序键时先排好序，不传按文件顺序。
+ * 结果会被 limit 截断，界面取列表走 a2lList.ts，不要拿它当"文件里的全部变量"
+ */
+export async function searchA2lVariables(
+  query: string,
+  offset: number,
+  limit: number,
+  sort?: SortConfig[],
+  naturalSort = false
+): Promise<A2lVariable[]> {
+  return invoke('search_a2l_variables', { query, offset, limit, sort, naturalSort });
+}
+
+/** 当前搜索词匹配到的变量数，不受列表显示条数的限制 */
+export async function searchA2lCount(query: string): Promise<number> {
+  return invoke('search_a2l_count', { query });
+}
+
+/** 按名字取变量详情；文件里没有的名字不出现在结果里 */
+export async function getA2lVariables(names: string[]): Promise<A2lVariable[]> {
+  return invoke('get_a2l_variables', { names });
 }
 
 // 导出/删除

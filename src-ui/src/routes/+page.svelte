@@ -18,10 +18,11 @@
   import { handleStalePackage } from '$lib/stalePackage';
   import { 
     elfSelectedIndices, a2lSelectedNames, a2lPath, elfEntries,
-    statusMessage, a2lVariables, elfPath, elfFileName, elfTotalCount,
+    statusMessage, a2lTotalCount, elfPath, elfFileName, elfTotalCount,
     packagePath, a2lNames, isLoading
   } from '$lib/stores';
-  import { exportEntries, deleteVariables, searchA2lVariables, searchElfEntries, loadElf, loadA2l } from '$lib/commands';
+  import { exportEntries, deleteVariables, searchElfEntries, loadElf, loadA2l } from '$lib/commands';
+  import { ensureVariableDetails, reloadA2lList } from '$lib/a2lList';
   import { withByteOrderHint } from '$lib/byteOrder';
   import { writeText } from '@tauri-apps/plugin-clipboard-manager';
   import { tick } from 'svelte';
@@ -85,8 +86,8 @@
           const result = await loadA2l(path);
           a2lPath.set(path);
           a2lNames.set(new Set(result.existing_names));
-          const vars = await searchA2lVariables('', 0, 10000);
-          a2lVariables.set(vars);
+          a2lTotalCount.set(result.variable_count);
+          await reloadA2lList();
           statusMessage.update(prev => withByteOrderHint(
             prev.includes('已恢复') && prev.includes('条目')
               ? prev + `，A2L (${result.variable_count} 个变量)`
@@ -136,8 +137,7 @@
       const result = await exportEntries(e.detail.indices, mode);
       statusMessage.set(`✅ 已添加 ${result.added} 个变量到目标 A2L`);
       
-      const variables = await searchA2lVariables('', 0, 10000);
-      a2lVariables.set(variables);
+      await reloadA2lList();
       
       if (exportedNames.length > 0 && result.added > 0) {
         await tick();
@@ -160,8 +160,7 @@
       const count = await deleteVariables(e.detail.names);
       statusMessage.set(`✅ 已删除 ${count} 个变量`);
       
-      const variables = await searchA2lVariables('', 0, 10000);
-      a2lVariables.set(variables);
+      await reloadA2lList();
     } catch (err) {
       statusMessage.set(`❌ 删除失败: ${err}`);
     }
@@ -198,12 +197,13 @@
 
   // A2L 复制地址
   async function handleA2lCopyAddresses(e: CustomEvent<{ names: string[] }>) {
-    const addresses = e.detail.names.map(name => {
-      const variable = $a2lVariables.find(v => v.name === name);
-      return variable?.address || '';
-    }).filter(Boolean).join('\n');
-    
     try {
+      // 变量详情按名字取：选中的变量不一定在列表当前显示的这一窗里
+      const byName = await ensureVariableDetails(e.detail.names);
+      const addresses = e.detail.names
+        .map(name => byName.get(name)?.address || '')
+        .filter(Boolean).join('\n');
+      
       await writeText(addresses);
       statusMessage.set('✅ 已复制地址到剪贴板');
     } catch (err) {

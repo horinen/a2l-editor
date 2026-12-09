@@ -1,7 +1,6 @@
-import { get } from 'svelte/store';
-import { saveA2lChanges, searchA2lVariables } from './commands';
-import { a2lVariables } from './stores';
-import type { A2lVariable, A2lVariableEdit, Endianness } from './types';
+import { saveA2lChanges } from './commands';
+import { ensureVariableDetails, reloadA2lList } from './a2lList';
+import type { A2lVariableEdit, Endianness } from './types';
 
 /** 界面文字里对字节序的叫法 */
 export function byteOrderLabel(byteOrder: Endianness): string {
@@ -26,7 +25,7 @@ export async function applyByteOrder(
   names: string[],
   byteOrder: Endianness
 ): Promise<ApplyByteOrderResult> {
-  const byName = new Map<string, A2lVariable>(get(a2lVariables).map((v) => [v.name, v]));
+  const byName = await ensureVariableDetails(names);
   const edits: A2lVariableEdit[] = [];
   let skipped = 0;
   for (const name of names) {
@@ -40,6 +39,6 @@ export async function applyByteOrder(
   }
 
   if (edits.length > 0) await saveA2lChanges(edits);
-  a2lVariables.set(await searchA2lVariables('', 0, 10000));
+  await reloadA2lList();
   return { applied: edits.length, skipped };
 }

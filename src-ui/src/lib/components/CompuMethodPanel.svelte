@@ -1,14 +1,14 @@
 <script lang="ts">
   import { fly, fade } from 'svelte/transition';
-  import { showCompuMethodPanel, statusMessage, a2lVariables } from '$lib/stores';
+  import { showCompuMethodPanel, statusMessage } from '$lib/stores';
   import {
     listCompuMethods,
     getCompuMethod,
     saveCompuMethodCmd,
     deleteCompuMethodCmd,
     previewCompuMethodCmd,
-    searchA2lVariables,
   } from '$lib/commands';
+  import { reloadA2lList } from '$lib/a2lList';
   import type {
     CompuMethodSummary,
     CompuMethodDetail,
@@ -143,8 +143,7 @@
       if (isCreatingNew) {
         await selectMethod(editBuffer.name);
       }
-      const vars = await searchA2lVariables('', 0, 10000);
-      a2lVariables.set(vars);
+      await reloadA2lList();
     } catch (e) {
       statusMessage.set(`❌ 保存失败: ${e}`);
     }
@@ -172,8 +171,7 @@
       selectedName = null;
       detail = null;
       await loadSummaries();
-      const vars = await searchA2lVariables('', 0, 10000);
-      a2lVariables.set(vars);
+      await reloadA2lList();
     } catch (e) {
       statusMessage.set(`❌ 删除失败: ${e}`);
     }
