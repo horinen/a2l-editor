@@ -74,8 +74,8 @@
 <svelte:window onclick={close} onkeydown={(e) => e.key === 'Escape' && close()} />
 
 <div class="menu" bind:this={menuElement} style="left: {menuX}px; top: {menuY}px;" transition:fly={{ duration: 100, y: -5 }}>
-  <button class="item" disabled={!a2lPath} onclick={exportAsMeasurement}>📊 添加为观测变量</button>
-  <button class="item" disabled={!a2lPath} onclick={exportAsCharacteristic}>📈 添加为标定变量</button>
+  <button class="item" disabled={!$a2lPath} onclick={exportAsMeasurement}>📊 添加为观测变量</button>
+  <button class="item" disabled={!$a2lPath} onclick={exportAsCharacteristic}>📈 添加为标定变量</button>
   <div class="divider"></div>
   <button class="item" onclick={copyNames}>📋 复制名称</button>
   <button class="item" onclick={copyAddresses}>📋 复制地址</button>
