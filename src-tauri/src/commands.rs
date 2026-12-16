@@ -639,6 +639,14 @@ pub fn search_a2l_count(query: String, state: State<Mutex<AppState>>) -> Result<
     Ok(match_a2l_variables(&state.a2l_variables, &query).len())
 }
 
+/// 文件里现有的全部变量名。界面靠它判断一个名字在不在 A2L 里（添加对话框的重名校验、
+/// ELF 列表的置灰标记），每次写操作之后重新取，不和文件走样；只回名字，不带详情
+#[tauri::command]
+pub fn get_a2l_names(state: State<Mutex<AppState>>) -> Result<Vec<String>, String> {
+    let state = state.lock().map_err(|e| e.to_string())?;
+    Ok(state.a2l_variables.iter().map(|v| v.name.clone()).collect())
+}
+
 /// 按名字取变量详情，给界面的编辑区、批量设置、复制地址用；文件里没有的名字不出现在结果里
 #[tauri::command]
 pub fn get_a2l_variables(

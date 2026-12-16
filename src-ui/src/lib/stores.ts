@@ -41,6 +41,7 @@ export const elfFileName = writable<string | null>(null);
 export const elfFileSize = writable<string | null>(null);
 export const packagePath = writable<string | null>(null);
 export const a2lPath = writable<string | null>(null);
+// 文件里现有的全部变量名。打开 A2L 时设一次，之后由 reloadA2lList() 每次刷新列表时换成最新的
 export const a2lNames = writable<Set<string>>(new Set());
 
 // 应用状态

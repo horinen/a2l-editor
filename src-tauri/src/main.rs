@@ -62,6 +62,7 @@ fn main() {
             commands::search_elf_count,
             commands::search_a2l_variables,
             commands::search_a2l_count,
+            commands::get_a2l_names,
             commands::get_a2l_variables,
             commands::export_entries,
             commands::delete_variables,

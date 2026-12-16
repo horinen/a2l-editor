@@ -1,10 +1,10 @@
 import { get, writable } from 'svelte/store';
 import {
-  a2lVariables, a2lTotalCount, a2lMatchCount, a2lSearchQuery, a2lSelectedNames,
+  a2lVariables, a2lTotalCount, a2lMatchCount, a2lNames, a2lSearchQuery, a2lSelectedNames,
   a2lSortConfigs, a2lSortMode
 } from './stores';
 import {
-  A2L_LIST_WINDOW, getA2lVariables, searchA2lCount, searchA2lVariables
+  A2L_LIST_WINDOW, getA2lNames, getA2lVariables, searchA2lCount, searchA2lVariables
 } from './commands';
 import type { A2lVariable } from './types';
 
@@ -43,17 +43,20 @@ export async function runA2lSearch(query: string): Promise<void> {
 
 /**
  * 文件变动后调用（打开、保存、删除、导出、导入、更新地址）：重新取当前这一窗，
- * 并把变量详情整体换成最新的。数据到了才替换，替换之前编辑区继续显示原来的内容
+ * 并把变量详情整体换成最新的。数据到了才替换，替换之前编辑区继续显示原来的内容。
+ * 文件里现有的变量名（a2lNames）也一起换成最新的：增、删、改名之后，添加对话框的
+ * 重名校验和 ELF 列表的置灰标记都靠它
  */
 export async function reloadA2lList(): Promise<void> {
   const query = get(a2lSearchQuery);
   const selected = Array.from(get(a2lSelectedNames));
   const refresh = ++refreshSeq;
   const search = ++searchSeq;
-  const [{ rows, count }, total, selectedRows] = await Promise.all([
+  const [{ rows, count }, total, selectedRows, names] = await Promise.all([
     fetchWindow(query),
     searchA2lCount(''),
     getA2lVariables(selected),
+    getA2lNames(),
   ]);
   // 后面又有一次刷新时，数据以那一次为准
   if (refresh !== refreshSeq) return;
@@ -63,6 +66,7 @@ export async function reloadA2lList(): Promise<void> {
     a2lMatchCount.set(count);
   }
   a2lTotalCount.set(total);
+  a2lNames.set(new Set(names));
   replaceDetails([rows, selectedRows]);
 }
 

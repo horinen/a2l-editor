@@ -83,6 +83,11 @@ export async function searchA2lCount(query: string): Promise<number> {
   return invoke('search_a2l_count', { query });
 }
 
+/** 文件里现有的全部变量名；界面靠它判断一个名字在不在 A2L 里 */
+export async function getA2lNames(): Promise<string[]> {
+  return invoke('get_a2l_names');
+}
+
 /** 按名字取变量详情；文件里没有的名字不出现在结果里 */
 export async function getA2lVariables(names: string[]): Promise<A2lVariable[]> {
   return invoke('get_a2l_variables', { names });

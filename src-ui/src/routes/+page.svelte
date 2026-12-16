@@ -158,9 +158,10 @@
   async function handleDelete(e: CustomEvent<{ names: string[] }>) {
     try {
       const count = await deleteVariables(e.detail.names);
-      statusMessage.set(`✅ 已删除 ${count} 个变量`);
-      
+      // 列表和名单刷新完再报结果：之后马上去添加对话框输入这个名字，不能还查到旧名单
       await reloadA2lList();
+
+      statusMessage.set(`✅ 已删除 ${count} 个变量`);
     } catch (err) {
       statusMessage.set(`❌ 删除失败: ${err}`);
     }
