@@ -44,6 +44,27 @@ pub struct StaleProbe {
     pub missing_byte_order: bool,
 }
 
+impl StaleProbe {
+    /// 过期后重新生成数据包该用的 ELF；文件还在不在由调用方判断。
+    ///
+    /// 调用方刚打开的 ELF（`elf_hint`）优先。按 ELF 打开时，数据包是"ELF 旁边的那个
+    /// 文件"，用户要的就是这个 ELF；包里记的是生成时的位置，ELF 和数据包一起拷贝或
+    /// 移动到别的目录以后，按它去生成解决不了用户打开的这个 ELF 的过期。
+    /// 直接打开数据包时没有 `elf_hint`，用包里记录的路径；旧包没记路径时，从包文件名
+    /// 去掉 `.a2ldata` 后缀推断。
+    pub fn recover_elf(&self, package_path: &Path, elf_hint: Option<&Path>) -> Option<String> {
+        elf_hint
+            .map(|p| p.to_string_lossy().to_string())
+            .or_else(|| self.elf_path.clone())
+            .or_else(|| {
+                package_path
+                    .to_string_lossy()
+                    .strip_suffix(".a2ldata")
+                    .map(str::to_string)
+            })
+    }
+}
+
 fn elf_mtime(elf_path: &Path) -> Result<i64> {
     let mtime = std::fs::metadata(elf_path)?
         .modified()
@@ -820,6 +841,65 @@ mod tests {
         assert_eq!(probe.elf_path.as_deref(), Some("sample.elf"));
 
         let _ = fs::remove_file(db_path);
+    }
+
+    /// 直接构造一个过期探测结果，只用得上它记的 ELF 路径
+    fn probe_recording(elf_path: Option<&Path>) -> StaleProbe {
+        StaleProbe {
+            parser_version: None,
+            elf_path: elf_path.map(|p| p.to_string_lossy().to_string()),
+            elf_mtime_mismatch: false,
+            missing_byte_order: false,
+        }
+    }
+
+    #[test]
+    fn recover_elf_prefers_the_elf_the_caller_opened() {
+        // ELF 和数据包一起拷到了新目录，包里记的还是老位置（那份还在）：
+        // 用户打开的是新目录的 ELF，就按它重新生成
+        let old = temp_elf("recover-old");
+        let opened = temp_elf("recover-opened");
+        let package = opened.with_extension("elf.a2ldata");
+        let probe = probe_recording(Some(&old));
+
+        let got = probe.recover_elf(&package, Some(&opened)).unwrap();
+        assert_eq!(got, opened.to_string_lossy());
+
+        // 用户打开的 ELF 已经不在了：照样返回它，由调用方报 elf_exists = false，
+        // 不换成包里记的那个
+        let gone = temp_path("recover-gone").with_extension("elf");
+        let got = probe.recover_elf(&package, Some(&gone)).unwrap();
+        assert_eq!(got, gone.to_string_lossy());
+
+        let _ = fs::remove_file(old);
+        let _ = fs::remove_file(opened);
+    }
+
+    #[test]
+    fn recover_elf_without_opened_elf_uses_recorded_path() {
+        // 直接打开数据包：用的是包里记录的 ELF，路径还在不在都不变
+        let recorded = temp_elf("recover-recorded");
+        let package = temp_path("recover-package").with_extension("a2ldata");
+        let probe = probe_recording(Some(&recorded));
+        let got = probe.recover_elf(&package, None).unwrap();
+        assert_eq!(got, recorded.to_string_lossy());
+
+        let dead = temp_path("recover-dead").with_extension("elf");
+        let probe = probe_recording(Some(&dead));
+        let got = probe.recover_elf(&package, None).unwrap();
+        assert_eq!(got, dead.to_string_lossy());
+
+        // 旧包没记 ELF 路径：从包文件名去掉 .a2ldata 后缀推断
+        let probe = probe_recording(None);
+        let got = probe.recover_elf(&package, None).unwrap();
+        let inferred = package
+            .to_string_lossy()
+            .strip_suffix(".a2ldata")
+            .unwrap()
+            .to_string();
+        assert_eq!(got, inferred);
+
+        let _ = fs::remove_file(recorded);
     }
 
     #[test]

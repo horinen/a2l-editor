@@ -180,6 +180,8 @@ pub enum LoadResult {
     /// 缓存过期（版本不符 / ELF 已修改 / 旧 schema），携带重新生成所需信息
     Stale {
         reason: String,
+        /// 重新生成该用的 ELF：打开的是 ELF 时就是它（不管文件还在不在），
+        /// 打开的是数据包时是包里记录的路径
         elf_path: Option<String>,
         elf_exists: bool,
     },
@@ -191,17 +193,8 @@ fn stale_load_result(
     stale: &StaleProbe,
     elf_hint: Option<&Path>,
 ) -> LoadResult {
-    let elf_path = stale
-        .elf_path
-        .clone()
-        .or_else(|| elf_hint.map(|p| p.to_string_lossy().to_string()))
-        .or_else(|| {
-            // 旧包 meta 中无 ELF 路径时，从包文件名去掉 .a2ldata 后缀推断
-            package_path
-                .to_string_lossy()
-                .strip_suffix(".a2ldata")
-                .map(|s| s.to_string())
-        });
+    // 按 ELF 打开时用它重新生成，不看包里记的老位置；直接打开数据包时才用包里记的路径
+    let elf_path = stale.recover_elf(package_path, elf_hint);
     let elf_exists = elf_path
         .as_deref()
         .map(|p| Path::new(p).is_file())

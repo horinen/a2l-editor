@@ -46,7 +46,10 @@ export interface LoadOkResult {
 export interface LoadStaleResult {
   /** 过期原因文案（版本不符 / ELF 已修改 / 旧 schema） */
   reason: string;
-  /** 重新生成所需的原始 ELF 路径（可能推断失败为 null） */
+  /**
+   * 重新生成该用的 ELF：打开的是 ELF 时就是它（不管文件还在不在），
+   * 打开的是数据包时是包里记录的路径（旧包没记路径时按包文件名推断，可能推断失败为 null）
+   */
   elf_path: string | null;
   /** ELF 文件当前是否存在 */
   elf_exists: boolean;
