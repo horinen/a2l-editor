@@ -119,12 +119,10 @@
   // 后端已排序，直接使用 elfEntries
   let displayEntries = $derived($elfEntries);
 
-  const debouncedSearch = debounce(async (query: string) => {
+  // 搜索在后端做，查询词变空也要重新取全部，不然列表停在上一轮的搜索结果上
+  const debouncedSearch = debounce((query: string) => {
     elfSearchQuery.set(query);
-    
-    if (query || $elfEntries.length === 0) {
-      loadData(query);
-    }
+    loadData(query);
   }, 300);
 
   function handleSearch(e: Event) {
@@ -135,6 +133,8 @@
 
   function clearSearch() {
     searchQuery = '';
+    // 输入后排着队的那次搜索作废，否则 300 毫秒后它会把旧搜索词写回来
+    debouncedSearch.cancel();
     elfSearchQuery.set('');
     loadData('');
   }

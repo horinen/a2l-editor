@@ -149,6 +149,8 @@
 
   function clearSearch() {
     searchQuery = '';
+    // 输入后排着队的那次搜索作废，否则 300 毫秒后它会把旧搜索词写回来
+    debouncedSearch.cancel();
     a2lSearchQuery.set('');
     refreshList('');
   }
