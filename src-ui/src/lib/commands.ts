@@ -14,6 +14,7 @@ import type {
   CompuMethodInput,
   PreviewResult,
   GenerateResult,
+  AutoLoadFiles,
 } from './types';
 import type { SortConfig } from './stores';
 
@@ -32,6 +33,11 @@ export async function generatePackage(elfPath: string, outputPath?: string): Pro
 
 export async function loadA2l(path: string): Promise<A2lLoadResult> {
   return invoke('load_a2l', { path });
+}
+
+/** 启动参数（或环境变量）指定的文件，只在启动后给一次；取过之后再调返回的都是 null */
+export async function takeAutoLoadFiles(): Promise<AutoLoadFiles> {
+  return invoke('take_auto_load_files');
 }
 
 /** A2L 列表一次取回的行数。匹配结果更多时列表只显示这一窗并给出提示，搜索仍然覆盖全部变量 */

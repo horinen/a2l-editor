@@ -14,14 +14,14 @@
   import ContextMenuA2l from '$lib/components/ContextMenuA2l.svelte';
   import ContextMenuElf from '$lib/components/ContextMenuElf.svelte';
   import LoadingOverlay from '$lib/components/LoadingOverlay.svelte';
-  import { setupAutoLoad, testLoadFiles } from '$lib/autoLoad';
+  import { autoLoadFiles, testLoadFiles } from '$lib/autoLoad';
   import { handleStalePackage } from '$lib/stalePackage';
   import { 
     elfSelectedIndices, a2lSelectedNames, a2lPath, elfEntries,
     statusMessage, a2lTotalCount, elfPath, elfFileName, elfTotalCount,
     packagePath, a2lNames, isLoading
   } from '$lib/stores';
-  import { exportEntries, deleteVariables, searchElfEntries, loadElf, loadA2l } from '$lib/commands';
+  import { exportEntries, deleteVariables, searchElfEntries, loadElf, loadA2l, takeAutoLoadFiles } from '$lib/commands';
   import { ensureVariableDetails, reloadA2lList } from '$lib/a2lList';
   import { withByteOrderHint } from '$lib/byteOrder';
   import { writeText } from '@tauri-apps/plugin-clipboard-manager';
@@ -31,20 +31,22 @@
     getRecentA2lFiles, removeRecentA2lFile, addRecentA2lFile
   } from '$lib/recentFiles';
 
-  let autoLoaded = false;
-
   onMount(() => {
-    setupAutoLoad(() => { autoLoaded = true; });
     (window as any).__test_loadFiles__ = testLoadFiles;
 
     setTimeout(async () => {
-      if (autoLoaded) return;
+      // 启动参数指定的文件由页面来取：后端发事件的时候页面还没开始监听。
+      // 取到了就加载，不再走下面"恢复上次文件"；取不到（或已经取过）才恢复
+      const pending = await takeAutoLoadFiles().catch(() => null);
+      if (pending?.package || pending?.a2l) {
+        await autoLoadFiles(pending.package, pending.a2l);
+        return;
+      }
 
       const recentElf = getRecentElfFiles();
       const recentA2l = getRecentA2lFiles();
 
       if (recentElf.length > 0) {
-        autoLoaded = true;
         isLoading.set(true);
         statusMessage.set('⏳ 正在恢复上次 ELF...');
         try {
@@ -78,7 +80,6 @@
       }
 
       if (recentA2l.length > 0) {
-        autoLoaded = true;
         isLoading.set(true);
         statusMessage.update(prev => prev.includes('已恢复') ? prev : '⏳ 正在恢复上次 A2L...');
         try {

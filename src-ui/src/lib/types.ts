@@ -74,6 +74,12 @@ export interface A2lLoadResult {
   byte_order_mismatch: string | null;
 }
 
+/** 启动参数 --package / --a2l（或环境变量 A2L_TEST_PACKAGE / A2L_TEST_A2L）指定的文件，启动后只给一次 */
+export interface AutoLoadFiles {
+  package: string | null;
+  a2l: string | null;
+}
+
 export interface GenerateResult {
   meta: PackageMeta;
   /** A2L 已加载且声明的默认字节序与这个 ELF 不一致时的提示 */

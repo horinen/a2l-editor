@@ -1,4 +1,3 @@
-import { listen } from '@tauri-apps/api/event';
 import { get } from 'svelte/store';
 import {
   packagePath, elfPath, elfFileName, elfTotalCount,
@@ -12,63 +11,57 @@ import { reloadA2lList } from './a2lList';
 import { handleStalePackage } from './stalePackage';
 import { withByteOrderHint } from './byteOrder';
 
-export function setupAutoLoad(onAutoLoad?: () => void) {
-  listen<{ package?: string; a2l?: string }>(
-    'auto-load-files',
-    async (event) => {
-      const { package: pkg, a2l } = event.payload;
-
-      if (pkg || a2l) {
-        onAutoLoad?.();
+/**
+ * 加载启动参数指定的数据包和 A2L（--package / --a2l，或环境变量 A2L_TEST_PACKAGE / A2L_TEST_A2L）。
+ * 后端启动时就拿到了参数，但那时页面还没开始监听，发事件会丢；所以由页面就绪后来取
+ * （takeAutoLoadFiles），取到再调这里
+ */
+export async function autoLoadFiles(pkg?: string | null, a2l?: string | null): Promise<void> {
+  if (pkg) {
+    try {
+      isLoading.set(true);
+      statusMessage.set('⏳ 正在加载数据包...');
+      const result = await loadPackage(pkg);
+      if (result.status === 'stale') {
+        // 缓存过期：弹出带原因提示的生成对话框
+        handleStalePackage(result);
+      } else {
+        packagePath.set(pkg);
+        elfPath.set(result.meta.elf_path || null);
+        elfFileName.set(result.meta.file_name);
+        elfTotalCount.set(result.entry_count);
+        const entries = await searchElfEntries('', 0, 10000);
+        elfEntries.set(entries);
+        statusMessage.set(
+          withByteOrderHint(`✅ 已加载 ${result.entry_count} 个条目`, result.byte_order_mismatch)
+        );
       }
-
-      if (pkg) {
-        try {
-          isLoading.set(true);
-          statusMessage.set('⏳ 正在加载数据包...');
-          const result = await loadPackage(pkg);
-          if (result.status === 'stale') {
-            // 缓存过期：弹出带原因提示的生成对话框
-            handleStalePackage(result);
-          } else {
-            packagePath.set(pkg);
-            elfPath.set(result.meta.elf_path || null);
-            elfFileName.set(result.meta.file_name);
-            elfTotalCount.set(result.entry_count);
-            const entries = await searchElfEntries('', 0, 10000);
-            elfEntries.set(entries);
-            statusMessage.set(
-              withByteOrderHint(`✅ 已加载 ${result.entry_count} 个条目`, result.byte_order_mismatch)
-            );
-          }
-        } catch (e) {
-          statusMessage.set(`❌ 加载数据包失败: ${e}`);
-        }
-      }
-      
-      if (a2l) {
-        try {
-          isLoading.set(true);
-          statusMessage.set('⏳ 正在加载 A2L...');
-          const result = await loadA2l(a2l);
-          a2lPath.set(a2l);
-          a2lNames.set(new Set(result.existing_names));
-          a2lTotalCount.set(result.variable_count);
-          await reloadA2lList();
-          statusMessage.set(
-            withByteOrderHint(
-              `✅ 已加载目标 A2L (${result.variable_count} 个变量)`,
-              result.byte_order_mismatch
-            )
-          );
-        } catch (e) {
-          statusMessage.set(`❌ 加载 A2L 失败: ${e}`);
-        }
-      }
-      
-      isLoading.set(false);
+    } catch (e) {
+      statusMessage.set(`❌ 加载数据包失败: ${e}`);
     }
-  );
+  }
+
+  if (a2l) {
+    try {
+      isLoading.set(true);
+      statusMessage.set('⏳ 正在加载 A2L...');
+      const result = await loadA2l(a2l);
+      a2lPath.set(a2l);
+      a2lNames.set(new Set(result.existing_names));
+      a2lTotalCount.set(result.variable_count);
+      await reloadA2lList();
+      statusMessage.set(
+        withByteOrderHint(
+          `✅ 已加载目标 A2L (${result.variable_count} 个变量)`,
+          result.byte_order_mismatch
+        )
+      );
+    } catch (e) {
+      statusMessage.set(`❌ 加载 A2L 失败: ${e}`);
+    }
+  }
+
+  isLoading.set(false);
 }
 
 // 测试专用：手动加载文件

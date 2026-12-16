@@ -3,9 +3,8 @@
 mod commands;
 
 use clap::Parser;
-use commands::AppState;
+use commands::{AppState, AutoLoadFiles};
 use std::sync::Mutex;
-use tauri::Emitter;
 
 #[derive(Parser)]
 #[command(name = "a2l-editor")]
@@ -35,15 +34,13 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .manage(Mutex::new(AppState::default()))
-        .setup(move |app| {
-            // 如果有启动参数或环境变量，发送事件到前端
-            if package_path.is_some() || a2l_path.is_some() {
-                app.handle().emit("auto-load-files", serde_json::json!({
-                    "package": package_path,
-                    "a2l": a2l_path
-                })).ok();
-            }
-            
+        // 启动参数（或环境变量）指定的文件交给前端来取（take_auto_load_files）。
+        // 不在这里发事件：setup 执行时页面还没开始监听，事件会丢
+        .manage(Mutex::new(AutoLoadFiles {
+            package: package_path,
+            a2l: a2l_path,
+        }))
+        .setup(|app| {
             #[cfg(debug_assertions)]
             {
                 use tauri::Manager;
@@ -57,6 +54,7 @@ fn main() {
             commands::load_package,
             commands::generate_package,
             commands::load_a2l,
+            commands::take_auto_load_files,
             commands::search_elf_entries,
             commands::get_elf_count,
             commands::search_elf_count,

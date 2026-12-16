@@ -404,6 +404,20 @@ pub fn load_package(path: String, state: State<Mutex<AppState>>) -> Result<LoadR
     })
 }
 
+/// 启动参数 --package / --a2l（或环境变量 A2L_TEST_PACKAGE / A2L_TEST_A2L）指定的文件。
+/// 后端启动时就拿到了，但那时页面还没开始监听事件，发出去会丢；所以由页面就绪后来取，只给一次
+#[derive(Default, Serialize)]
+pub struct AutoLoadFiles {
+    pub package: Option<String>,
+    pub a2l: Option<String>,
+}
+
+#[tauri::command]
+pub fn take_auto_load_files(pending: State<Mutex<AutoLoadFiles>>) -> Result<AutoLoadFiles, String> {
+    let mut pending = pending.lock().map_err(|e| e.to_string())?;
+    Ok(std::mem::take(&mut *pending))
+}
+
 #[derive(Serialize)]
 pub struct GenerateResult {
     pub meta: PackageMetaInfo,
